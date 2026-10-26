@@ -7,6 +7,9 @@
     <!-- flet: end of permission    -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- flet: end of permission    -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- flet: end of permission    -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
     <!-- flet: end of permission    -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
@@ -62,6 +65,11 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/provider_paths" />
         </provider>
+        <service
+            android:name=".FloatingOverlayService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
         <!-- flet: provider  -->
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

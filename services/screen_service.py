@@ -1,6 +1,8 @@
 import asyncio
 import ctypes
 import io
+import json
+import socket
 import threading
 import time
 import numpy as np
@@ -706,6 +708,188 @@ class MobileFloatingOverlay:
         pass
 
 
+class AndroidOverlayBridge:
+    """
+    Ponte de integração entre o IRIS em Python e o serviço nativo Android FloatingOverlayService.
+    Comunica-se via socket local TCP (127.0.0.1:18274).
+    Envia comandos e recebe eventos de toque/pixels, executando toda a classificação
+    de cores no Python (ColorDatasetService e KDTree).
+    """
+
+    def __init__(self, service):
+        self.service = service
+        self.dataset = service.dataset
+        self.i18n = service.i18n
+        self.sock = None
+        self.is_connected = False
+        self.reader_thread = None
+        self.running = False
+        self._lock = threading.Lock()
+
+    def connect(self, timeout: float = 1.2) -> bool:
+        """Tenta conectar ao servidor nativo Android em localhost:18274."""
+        if self.is_connected and self.sock:
+            return True
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(timeout)
+            s.connect(("127.0.0.1", 18274))
+            s.settimeout(None)
+            self.sock = s
+            self.is_connected = True
+            self.running = True
+
+            self.reader_thread = threading.Thread(target=self._read_loop, daemon=True)
+            self.reader_thread.start()
+            return True
+        except Exception:
+            self.is_connected = False
+            self.sock = None
+            return False
+
+    def send(self, data: dict):
+        """Envia um comando JSON com quebra de linha ao serviço nativo."""
+        with self._lock:
+            if not self.is_connected or not self.sock:
+                return
+            try:
+                line = json.dumps(data, ensure_ascii=False) + "\n"
+                self.sock.sendall(line.encode("utf-8"))
+            except Exception as e:
+                print(f"[AndroidOverlayBridge] Aviso envio socket: {e}")
+                self.is_connected = False
+
+    def start_overlay(self) -> bool:
+        """Solicita a inicialização do overlay nativo sobre outros aplicativos."""
+        if not self.is_connected:
+            if not self.connect():
+                return False
+        self.send({"cmd": "start"})
+        return True
+
+    def stop_overlay(self):
+        """Oculta o overlay nativo e desativa o serviço de primeiro plano."""
+        if self.is_connected:
+            self.send({"cmd": "stop"})
+
+    def shutdown(self):
+        """Encerra a conexão e libera os recursos da ponte."""
+        self.running = False
+        if self.is_connected:
+            try:
+                self.send({"cmd": "stop"})
+                if self.sock:
+                    self.sock.close()
+            except Exception:
+                pass
+            self.sock = None
+            self.is_connected = False
+
+    def _read_loop(self):
+        """Thread em segundo plano que recebe coordenadas e pixels do MediaProjection."""
+        buf = ""
+        while self.running and self.is_connected and self.sock:
+            try:
+                chunk = self.sock.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk.decode("utf-8", errors="replace")
+                while "\n" in buf:
+                    line, buf = buf.split("\n", 1)
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        msg = json.loads(line)
+                        self._handle_event(msg)
+                    except Exception as ex:
+                        print(f"[AndroidOverlayBridge] Erro processando evento JSON: {ex}")
+            except Exception:
+                break
+        self.is_connected = False
+
+    def _handle_event(self, event: dict):
+        evt_type = event.get("event")
+
+        # 1. Pixel capturado na tela física por MediaProjection (Modo Clique)
+        if evt_type == "pixel_sampled":
+            r = int(event.get("r", 0))
+            g = int(event.get("g", 0))
+            b = int(event.get("b", 0))
+            x = int(event.get("x", 0))
+            y = int(event.get("y", 0))
+
+            family, tone_detail, hex_code = self.dataset.classify_color(r, g, b)
+            self.service.current_hex = hex_code
+            self.service.current_name = family
+            self.service.current_detail = tone_detail
+
+            # Responde ao serviço nativo com os dados classificados
+            self.send({
+                "cmd": "result_single",
+                "hex": hex_code,
+                "name": family,
+                "detail": tone_detail
+            })
+
+        # 2. Amostra de pixels capturados na área selecionada (Modo Seleção)
+        elif evt_type == "area_sampled":
+            raw_pixels = event.get("pixels", [])
+            if not raw_pixels:
+                return
+            try:
+                pixels_rgb = np.array(raw_pixels, dtype=np.int32)
+                distances, indices = self.dataset.query(pixels_rgb)
+                if indices is not None:
+                    labels = self.dataset.names[indices]
+                    from collections import Counter
+                    counter = Counter(labels)
+                    total = len(labels)
+
+                    top_colors = []
+                    for label, count in counter.most_common(5):
+                        pct = (count / total) * 100.0
+                        if pct < 3.0 and len(top_colors) >= 1:
+                            continue
+                        sel = (labels == label)
+                        mean_rgb = pixels_rgb[sel].mean(axis=0).astype(int)
+                        mr, mg, mb = int(mean_rgb[0]), int(mean_rgb[1]), int(mean_rgb[2])
+
+                        family, _, hex_code = self.dataset.classify_color(mr, mg, mb)
+                        top_colors.append({
+                            "name": family,
+                            "specific_name": label,
+                            "hex": hex_code,
+                            "pct": pct,
+                        })
+
+                    self.service.area_colors = top_colors
+                    if top_colors:
+                        self.service.current_hex = top_colors[0]["hex"]
+                        self.service.current_name = top_colors[0]["name"]
+                        self.service.current_detail = f"{top_colors[0]['specific_name']} · {top_colors[0]['hex']}"
+
+                    # Envia para a janela flutuante no Android renderizar o card de área
+                    self.send({
+                        "cmd": "result_area",
+                        "colors": top_colors
+                    })
+            except Exception as e:
+                print(f"[AndroidOverlayBridge] Erro analisando área: {e}")
+
+        # 3. Notificação de mudança de modo vinda da UI flutuante nativa
+        elif evt_type == "mode_changed":
+            new_mode = event.get("mode")
+            self.service.mode = None if new_mode == "idle" else new_mode
+
+        # 4. Botão de encerramento acionado no Android
+        elif evt_type == "stop_requested":
+            self.service.stop()
+
+        elif evt_type == "capture_denied":
+            print("[AndroidOverlayBridge] Captura de tela cancelada pelo usuário no Android.")
+
+
 class ScreenFloatingService:
     """
     Serviço do Menu Flutuante Suspenso (Tela) para identificação de cores do desktop e celular.
@@ -730,6 +914,7 @@ class ScreenFloatingService:
         self.on_status_change = None
         self.page = None
         self.mobile_overlay = None
+        self.android_bridge = None
 
         self.dataset = ColorDatasetService()
         self.dataset.load()
@@ -803,34 +988,51 @@ class ScreenFloatingService:
                     pass
             return
 
-        # 2. Modo Mobile (Android via Flet overlay)
+        # 2. Modo Mobile (Android: Janela flutuante real sobre outros aplicativos)
+        self.is_running = True
+        if self.on_status_change:
+            try:
+                self.on_status_change(True)
+            except Exception:
+                pass
+
+        # Solicita permissão SYSTEM_ALERT_WINDOW de forma segura no Android
+        try:
+            import flet_permission_handler as fph
+            if self.page and hasattr(self.page, "run_task"):
+                async def _req_overlay():
+                    try:
+                        perm = fph.PermissionHandler()
+                        if hasattr(self.page, "services") and perm not in self.page.services:
+                            self.page.services.append(perm)
+                        status = await perm.get_status(fph.Permission.SYSTEM_ALERT_WINDOW)
+                        if status != fph.PermissionStatus.GRANTED:
+                            req_res = await perm.request(fph.Permission.SYSTEM_ALERT_WINDOW)
+                            if req_res != fph.PermissionStatus.GRANTED:
+                                await perm.open_app_settings()
+                    except Exception as pe:
+                        print(f"Aviso permissao overlay: {pe}")
+                self.page.run_task(_req_overlay)
+        except Exception:
+            pass
+
+        # Inicializa a ponte nativa Android (FloatingOverlayService)
+        if not self.android_bridge:
+            self.android_bridge = AndroidOverlayBridge(self)
+
+        started_native = self.android_bridge.start_overlay()
+        if started_native:
+            # Menu flutuante real do sistema Android iniciado com sucesso sobre outros apps!
+            return
+
+        # Fallback de desenvolvimento: caso o serviço nativo não esteja presente
+        # (ex: visualização no ambiente de desenvolvimento/preview Flet sem APK compilado),
+        # utiliza a sobreposição em Flet como camada auxiliar.
         if not self.mobile_overlay and self.page:
             self.mobile_overlay = MobileFloatingOverlay(self.page, self)
         if self.mobile_overlay:
-            self.is_running = True
             self.mobile_overlay.show()
-            if self.on_status_change:
-                try:
-                    self.on_status_change(True)
-                except Exception:
-                    pass
-
-            # Solicita permissão de sobrepor a outros apps no Android (SYSTEM_ALERT_WINDOW)
-            try:
-                import flet_permission_handler as fph
-                if self.page and hasattr(self.page, "run_task"):
-                    async def _req_overlay():
-                        try:
-                            perm = fph.PermissionHandler()
-                            status = await perm.check(fph.Permission.SYSTEM_ALERT_WINDOW)
-                            if status != fph.PermissionStatus.GRANTED:
-                                await perm.request(fph.Permission.SYSTEM_ALERT_WINDOW)
-                        except Exception as pe:
-                            print(f"Aviso permissao overlay: {pe}")
-                    self.page.run_task(_req_overlay)
-            except Exception:
-                pass
-            return
+        return
 
     def stop(self):
         """Desativa o menu flutuante e oculta as janelas."""
@@ -838,6 +1040,12 @@ class ScreenFloatingService:
         self.mode = None
         self.is_menu_open = False
         self.area_colors = []
+
+        if self.android_bridge:
+            try:
+                self.android_bridge.stop_overlay()
+            except Exception:
+                pass
 
         if self.mobile_overlay:
             try:
@@ -867,6 +1075,12 @@ class ScreenFloatingService:
     def shutdown(self):
         """Encerramento completo ao fechar o app Flet."""
         self.stop()
+        if self.android_bridge:
+            try:
+                self.android_bridge.shutdown()
+            except Exception:
+                pass
+            self.android_bridge = None
         if self.mobile_overlay:
             try:
                 self.mobile_overlay.destroy()
