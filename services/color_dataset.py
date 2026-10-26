@@ -54,45 +54,127 @@ class ColorDatasetService:
             return None, None
         return self.tree.query(pixels_rgb)
 
-    def classify_color(self, r: int, g: int, b: int) -> tuple[str, str, str]:
-        """
-        Classifica a cor em família em português, nome do dataset e hex.
-        Exemplo de retorno: ('Azul', 'Royal Blue · #1D5CD4', '#1D5CD4')
-        Fiel aos requisitos: Cor em cima, cor do dataset embaixo e do lado o código.
-        """
-        hex_code = f"#{int(r):02X}{int(g):02X}{int(b):02X}"
-        specific_name = self.get_closest_color_name(r, g, b)
-        detail = f"{specific_name} · {hex_code}"
 
-        rn, gn, bn = r / 255.0, g / 255.0, b / 255.0
-        h, l, s = colorsys.rgb_to_hls(rn, gn, bn)
-        h_deg = h * 360.0
+def classify_color(self, r: int, g: int, b: int) -> tuple[str, str, str]:
+    """
+    Classifica uma cor em família, nome específico e hexadecimal.
 
-        # Neutros
-        if l < 0.15:
-            family = "Preto"
-        elif l > 0.88 and s < 0.20:
-            family = "Branco"
-        elif s < 0.15:
-            family = "Cinza"
-            
-        # Famílias cromáticas pelo Matiz (Hue)
-        elif h_deg < 15 or h_deg >= 345:
-            family = "Vermelho"
-        elif h_deg < 45:
-            family = "Marrom" if (l < 0.40 and s > 0.20) else "Laranja"
-        elif h_deg < 65:
-            family = "Bege" if (s < 0.35 and l > 0.60) else "Amarelo"
-        elif h_deg < 165:
-            family = "Verde"
-        elif h_deg < 200:
-            family = "Ciano"
-        elif h_deg < 260:
-            family = "Azul"
-        elif h_deg < 300:
-            family = "Roxo"
+    Exemplos:
+        ('Azul Claro', 'Sky Blue · #87CEEB', '#87CEEB')
+        ('Azul Escuro', 'Navy Blue · #000080', '#000080')
+        ('Vinho Escuro', 'Burgundy · #800020', '#800020')
+
+    Retorno:
+        (familia, detalhe, hex_code)
+    """
+
+    r = max(0, min(255, int(r)))
+    g = max(0, min(255, int(g)))
+    b = max(0, min(255, int(b)))
+
+    hex_code = f"#{r:02X}{g:02X}{b:02X}"
+    specific_name = self.get_closest_color_name(r, g, b)
+    detail = f"{specific_name} · {hex_code}"
+
+    rn, gn, bn = r / 255.0, g / 255.0, b / 255.0
+    h, l, s = colorsys.rgb_to_hls(rn, gn, bn)
+    h_deg = h * 360.0
+
+    # 1. Cores neutras
+    if l <= 0.10:
+        return "Preto", detail, hex_code
+
+    if l >= 0.94 and s <= 0.20:
+        return "Branco", detail, hex_code
+
+    if s <= 0.12:
+        if l < 0.35:
+            family = "Cinza Escuro"
+        elif l > 0.72:
+            family = "Cinza Claro"
         else:
-            family = "Rosa"
+            family = "Cinza"
 
-        family = I18nService.get_instance().translate_color(family)
         return family, detail, hex_code
+
+    # 2. Famílias especiais: Marrom, Bege e Vinho
+
+    # Vinho: vermelho escuro com tendência ao magenta
+    if (
+        (h_deg >= 330 or h_deg < 15)
+        and 0.10 < l < 0.43
+        and s >= 0.25
+        and r > g
+        and r > b
+    ):
+        family = "Vinho"
+
+    # Marrom: tons quentes de baixa luminosidade
+    elif (
+        10 <= h_deg < 55
+        and l < 0.43
+        and s >= 0.18
+    ):
+        family = "Marrom"
+
+    # Bege: tons claros, quentes e pouco saturados
+    elif (
+        20 <= h_deg < 65
+        and l >= 0.58
+        and s < 0.55
+    ):
+        family = "Bege"
+
+    # 3. Famílias cromáticas
+    elif h_deg < 15 or h_deg >= 345:
+        family = "Vermelho"
+
+    elif h_deg < 45:
+        family = "Laranja"
+
+    elif h_deg < 65:
+        family = "Amarelo"
+
+    elif h_deg < 165:
+        family = "Verde"
+
+    elif h_deg < 200:
+        family = "Ciano"
+
+    elif h_deg < 260:
+        family = "Azul"
+
+    elif h_deg < 300:
+        family = "Roxo"
+
+    else:
+        family = "Rosa"
+
+    # 4. Tonalidade (claro / escuro)
+    # Marrom, Bege e Vinho possuem regras próprias.
+    if family == "Marrom":
+        if l < 0.24:
+            family = "Marrom Escuro"
+        elif l > 0.36:
+            family = "Marrom Claro"
+
+    elif family == "Vinho":
+        if l < 0.23:
+            family = "Vinho Escuro"
+        elif l > 0.35:
+            family = "Vinho Claro"
+
+    elif family == "Bege":
+        if l > 0.80:
+            family = "Bege Claro"
+        elif l < 0.65:
+            family = "Bege Escuro"
+
+    else:
+        if l < 0.30:
+            family += " Escuro"
+        elif l > 0.70:
+            family += " Claro"
+
+    return family, detail, hex_code
+
