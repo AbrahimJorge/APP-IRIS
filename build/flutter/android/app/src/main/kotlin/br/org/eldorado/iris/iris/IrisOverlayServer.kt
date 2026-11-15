@@ -1,9 +1,11 @@
 package br.org.eldorado.iris.iris
 
 import android.content.Context
+import android.content.Intent
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
+import android.provider.Settings
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -12,208 +14,256 @@ import java.io.PrintWriter
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.concurrent.thread
 
 /**
- * Servidor TCP local (127.0.0.1:18274) para comunicação IPC de baixa latência
- * entre o processo Python (Serious Python) e o serviço nativo Android de sobreposição (FloatingOverlayService).
- *
- * Todas as decisões de IA / classificação de cores permanecem no Python,
- * e este servidor atua estritamente como ponte de comandos e dados de pixels.
+ * Servidor socket local (127.0.0.1:18274) para comunicação bidirecional em tempo real
+ * entre o Python (ScreenFloatingService / AndroidOverlayBridge) e o serviço nativo Android.
  */
 object IrisOverlayServer {
-    private const val TAG = "IrisOverlayServer"
-    const val PORT = 18274
-
+    private const val PORT = 18274
     private var serverSocket: ServerSocket? = null
+    private val clients = CopyOnWriteArrayList<PrintWriter>()
     private var isRunning = false
-    private var clientSocket: Socket? = null
-    private var printWriter: PrintWriter? = null
-    private val mainHandler = Handler(Looper.getMainLooper())
     private var appContext: Context? = null
+    private var currentActivity: MainActivity? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
-    fun startServer(context: Context) {
-        appContext = context.applicationContext
+    fun start(activity: MainActivity) {
+        currentActivity = activity
+        appContext = activity.applicationContext
         if (isRunning) return
         isRunning = true
 
-        Thread {
+        thread(start = true, isDaemon = true, name = "IrisOverlayServerThread") {
             try {
-                // Escuta exclusivamente em localhost (127.0.0.1) por segurança
-                val loopback = InetAddress.getByName("127.0.0.1")
-                serverSocket = ServerSocket(PORT, 50, loopback)
-                Log.i(TAG, "Servidor IPC do IRIS iniciado em 127.0.0.1:$PORT")
-
+                serverSocket = ServerSocket(PORT, 5, InetAddress.getByName("127.0.0.1"))
                 while (isRunning) {
-                    try {
-                        val socket = serverSocket?.accept() ?: break
-                        Log.i(TAG, "Cliente Python conectado ao servidor IPC")
-                        synchronized(this) {
-                            clientSocket?.close()
-                            clientSocket = socket
-                            printWriter = PrintWriter(socket.getOutputStream(), true)
-                        }
-                        handleClient(socket)
-                    } catch (e: Exception) {
-                        if (isRunning) {
-                            Log.w(TAG, "Aviso na conexão do cliente: ${e.message}")
-                        }
-                    }
+                    val client = serverSocket?.accept() ?: break
+                    handleClient(client)
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Erro iniciando servidor IPC: ${e.message}", e)
-            } finally {
-                stopServer()
+                e.printStackTrace()
             }
-        }.apply {
-            isDaemon = true
-            name = "IrisOverlayServerThread"
-            start()
         }
+    }
+
+    fun updateActivity(activity: MainActivity) {
+        currentActivity = activity
+        appContext = activity.applicationContext
+    }
+
+    fun stop() {
+        isRunning = false
+        try {
+            serverSocket?.close()
+        } catch (_: Exception) {}
+        serverSocket = null
+        clients.clear()
+    }
+
+    fun hasConnectedClients(): Boolean {
+        return clients.isNotEmpty()
     }
 
     private fun handleClient(socket: Socket) {
-        val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
-        try {
-            var line: String?
-            while (isRunning && reader.readLine().also { line = it } != null) {
-                val message = line?.trim() ?: continue
-                if (message.isEmpty()) continue
+        thread(start = true, isDaemon = true, name = "IrisOverlayClientThread") {
+            var writer: PrintWriter? = null
+            try {
+                writer = PrintWriter(socket.getOutputStream(), true)
+                clients.add(writer)
+
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+                while (isRunning && !socket.isClosed) {
+                    val line = reader.readLine() ?: break
+                    processCommand(line)
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            } finally {
+                if (writer != null) {
+                    clients.remove(writer)
+                }
                 try {
-                    val json = JSONObject(message)
-                    dispatchCommand(json)
-                } catch (pe: Exception) {
-                    Log.e(TAG, "Erro parseando JSON do Python: $message", pe)
-                }
-            }
-        } catch (e: Exception) {
-            Log.i(TAG, "Cliente Python desconectado")
-        } finally {
-            synchronized(this) {
-                if (clientSocket === socket) {
-                    clientSocket = null
-                    printWriter = null
-                }
+                    socket.close()
+                } catch (_: Exception) {}
             }
         }
     }
 
-    private fun dispatchCommand(json: JSONObject) {
-        val cmd = json.optString("cmd", "")
-        mainHandler.post {
+    private fun canDrawOverlays(ctx: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Settings.canDrawOverlays(ctx)
+        } else {
+            true
+        }
+    }
+
+    private fun processCommand(jsonStr: String) {
+        try {
+            val json = JSONObject(jsonStr)
+            val cmd = json.optString("cmd", "")
+            val ctx = currentActivity ?: appContext ?: return
+
             when (cmd) {
-                "ping" -> {
-                    sendToPython(JSONObject().put("status", "pong"))
+                "check_permissions" -> {
+                    val overlayOk = canDrawOverlays(ctx)
+                    val captureOk = FloatingOverlayService.hasMediaProjectionConsent()
+                    val resp = JSONObject().apply {
+                        put("event", "permissions_status")
+                        put("overlay", overlayOk)
+                        put("media_projection", captureOk)
+                    }
+                    sendEvent(resp)
+                }
+                "request_overlay_permission" -> {
+                    mainHandler.post {
+                        val act = currentActivity ?: MainActivity.instance
+                        if (act != null) {
+                            act.requestOverlayPermission()
+                        } else {
+                            notifyOverlayPermissionResult(canDrawOverlays(ctx))
+                        }
+                    }
+                }
+                "request_screen_capture" -> {
+                    mainHandler.post {
+                        if (FloatingOverlayService.hasMediaProjectionConsent()) {
+                            notifyMediaProjectionResult(true)
+                        } else {
+                            val act = currentActivity ?: MainActivity.instance
+                            if (act != null) {
+                                act.requestScreenProjection(null)
+                            } else {
+                                notifyMediaProjectionResult(false)
+                            }
+                        }
+                    }
                 }
                 "start" -> {
-                    val ctx = appContext
-                    if (ctx != null) {
-                        FloatingOverlayService.startOverlay(ctx)
+                    mainHandler.post {
+                        if (!canDrawOverlays(ctx)) {
+                            val act = currentActivity ?: MainActivity.instance
+                            act?.requestOverlayPermission()
+                            return@post
+                        }
+                        val intent = Intent(ctx, FloatingOverlayService::class.java).apply {
+                            action = FloatingOverlayService.ACTION_START
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            ctx.startForegroundService(intent)
+                        } else {
+                            ctx.startService(intent)
+                        }
                     }
                 }
                 "stop" -> {
-                    val ctx = appContext
-                    if (ctx != null) {
-                        FloatingOverlayService.stopOverlay(ctx)
+                    mainHandler.post {
+                        val intent = Intent(ctx, FloatingOverlayService::class.java).apply {
+                            action = FloatingOverlayService.ACTION_STOP
+                        }
+                        ctx.startService(intent)
                     }
                 }
-                "set_mode" -> {
-                    val mode = json.optString("mode", "")
-                    FloatingOverlayService.instance?.setMode(mode)
-                }
                 "result_single" -> {
-                    val hex = json.optString("hex", "#CBD5E1")
-                    val name = json.optString("name", "Cor")
+                    val hex = json.optString("hex", "#94A3B8")
+                    val name = json.optString("name", "")
                     val detail = json.optString("detail", "")
-                    FloatingOverlayService.instance?.updateSingleResult(hex, name, detail)
+                    mainHandler.post {
+                        FloatingOverlayService.instance?.updateSingleColor(hex, name, detail)
+                    }
                 }
                 "result_area" -> {
-                    val colorsArray = json.optJSONArray("colors") ?: JSONArray()
-                    FloatingOverlayService.instance?.updateAreaResult(colorsArray)
-                }
-                "request_screen_capture" -> {
-                    MainActivity.instance?.requestMediaProjection()
+                    val colorsArr = json.optJSONArray("colors") ?: JSONArray()
+                    mainHandler.post {
+                        FloatingOverlayService.instance?.updateAreaColors(colorsArr)
+                    }
                 }
             }
+        } catch (e: Exception) {
+            e.printStackTrace()
         }
     }
 
-    fun sendToPython(json: JSONObject) {
-        Thread {
-            synchronized(this) {
+    fun sendEvent(json: JSONObject): Boolean {
+        val line = json.toString()
+        var sentAny = false
+        thread(start = true, isDaemon = true) {
+            for (writer in clients) {
                 try {
-                    val writer = printWriter
-                    if (writer != null) {
-                        writer.println(json.toString())
-                        writer.flush()
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Erro enviando mensagem ao Python: ${e.message}")
-                }
+                    writer.println(line)
+                    writer.flush()
+                    sentAny = true
+                } catch (_: Exception) {}
             }
-        }.start()
+        }
+        return clients.isNotEmpty()
     }
 
-    fun notifyPixelSampled(x: Int, y: Int, r: Int, g: Int, b: Int) {
-        val json = JSONObject().apply {
+    fun notifyOverlayPermissionResult(granted: Boolean) {
+        val obj = JSONObject().apply {
+            put("event", "overlay_permission_result")
+            put("granted", granted)
+        }
+        sendEvent(obj)
+    }
+
+    fun notifyMediaProjectionResult(granted: Boolean) {
+        val obj = JSONObject().apply {
+            put("event", "media_projection_result")
+            put("granted", granted)
+        }
+        sendEvent(obj)
+    }
+
+    fun notifyPixelSampled(r: Int, g: Int, b: Int, x: Int, y: Int): Boolean {
+        val obj = JSONObject().apply {
             put("event", "pixel_sampled")
-            put("x", x)
-            put("y", y)
             put("r", r)
             put("g", g)
             put("b", b)
+            put("x", x)
+            put("y", y)
         }
-        sendToPython(json)
+        return sendEvent(obj)
     }
 
-    fun notifyAreaSampled(pixels: List<IntArray>) {
-        val jsonArray = JSONArray()
-        for (p in pixels) {
-            val item = JSONArray().apply {
-                put(p[0])
-                put(p[1])
-                put(p[2])
-            }
-            jsonArray.put(item)
+    fun notifyAreaSampled(pixelsRgb: List<IntArray>): Boolean {
+        val arr = JSONArray()
+        for (px in pixelsRgb) {
+            val p = JSONArray()
+            p.put(px[0])
+            p.put(px[1])
+            p.put(px[2])
+            arr.put(p)
         }
-        val json = JSONObject().apply {
+        val obj = JSONObject().apply {
             put("event", "area_sampled")
-            put("pixels", jsonArray)
+            put("pixels", arr)
         }
-        sendToPython(json)
+        return sendEvent(obj)
     }
 
     fun notifyModeChanged(mode: String) {
-        val json = JSONObject().apply {
+        val obj = JSONObject().apply {
             put("event", "mode_changed")
             put("mode", mode)
         }
-        sendToPython(json)
+        sendEvent(obj)
     }
 
     fun notifyStopRequested() {
-        val json = JSONObject().apply {
+        val obj = JSONObject().apply {
             put("event", "stop_requested")
         }
-        sendToPython(json)
+        sendEvent(obj)
     }
 
     fun notifyCaptureDenied() {
-        val json = JSONObject().apply {
+        val obj = JSONObject().apply {
             put("event", "capture_denied")
         }
-        sendToPython(json)
-    }
-
-    fun stopServer() {
-        isRunning = false
-        try {
-            clientSocket?.close()
-        } catch (e: Exception) {}
-        clientSocket = null
-        printWriter = null
-        try {
-            serverSocket?.close()
-        } catch (e: Exception) {}
-        serverSocket = null
+        sendEvent(obj)
     }
 }

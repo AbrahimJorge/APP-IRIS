@@ -1049,6 +1049,10 @@ def DaltonismTestView(page: ft.Page) -> ft.View:
     
     render()
 
+    plat = str(getattr(page, "platform", "") or "").lower()
+    is_mobile = "android" in plat or "ios" in plat
+    top_pad = 24 if is_mobile else 16
+
     return ft.View(
         route="/daltonism_test",
         bgcolor=COLOR_BG,
@@ -1056,10 +1060,14 @@ def DaltonismTestView(page: ft.Page) -> ft.View:
         scroll=ft.ScrollMode.AUTO,
         horizontal_alignment=ft.CrossAxisAlignment.CENTER,
         controls=[
-            ft.Container(
-                width=min(420, getattr(page, "width", 400) or 400),
-                padding=ft.Padding.only(left=16, right=16, top=16, bottom=28),
-                content=main_column,
+            ft.SafeArea(
+                top=True,
+                bottom=False,
+                content=ft.Container(
+                    width=min(420, getattr(page, "width", 400) or 400),
+                    padding=ft.Padding.only(left=16, right=16, top=top_pad, bottom=28),
+                    content=main_column,
+                ),
             )
         ],
     )

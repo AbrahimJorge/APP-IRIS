@@ -5,8 +5,10 @@ from services.i18n_service import I18nService
 
 def SettingsView(page: ft.Page) -> ft.View:
     i18n = I18nService.get_instance()
+    plat = str(getattr(page, "platform", "") or "").lower()
+    is_mobile = "android" in plat or "ios" in plat
+    top_pad = 24 if is_mobile else 16
 
-    
     main_column = ft.Column(spacing=20)
 
     def select_language(lang: str):
@@ -77,7 +79,6 @@ def SettingsView(page: ft.Page) -> ft.View:
     def build_layout():
         cur_lang = i18n.get_language()
 
-        
         top_bar = ft.Row(
             spacing=14,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -106,7 +107,6 @@ def SettingsView(page: ft.Page) -> ft.View:
             ],
         )
 
-        
         title_section = ft.Column(
             spacing=4,
             controls=[
@@ -124,7 +124,6 @@ def SettingsView(page: ft.Page) -> ft.View:
             ],
         )
 
-        
         section_header = ft.Column(
             spacing=6,
             controls=[
@@ -150,7 +149,6 @@ def SettingsView(page: ft.Page) -> ft.View:
             ],
         )
 
-        
         card_pt = build_language_card(
             lang_code="pt",
             title=i18n.t("settings_lang_pt"),
@@ -165,7 +163,6 @@ def SettingsView(page: ft.Page) -> ft.View:
             sub_selected=i18n.t("settings_lang_en_selected"),
         )
 
-        
         status_note = ft.Row(
             spacing=8,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -179,7 +176,6 @@ def SettingsView(page: ft.Page) -> ft.View:
             ],
         )
 
-        
         about_card = ft.Container(
             bgcolor=COLOR_CARD_BG,
             border=ft.Border.all(1.2, COLOR_CARD_BORDER),
@@ -249,7 +245,6 @@ def SettingsView(page: ft.Page) -> ft.View:
             about_card,
         ]
 
-    
     build_layout()
 
     return ft.View(
@@ -259,10 +254,14 @@ def SettingsView(page: ft.Page) -> ft.View:
         scroll=ft.ScrollMode.AUTO,
         horizontal_alignment=ft.CrossAxisAlignment.CENTER,
         controls=[
-            ft.Container(
-                width=min(420, getattr(page, "width", 400) or 400),
-                padding=ft.Padding.only(left=20, right=20, top=16, bottom=24),
-                content=main_column,
+            ft.SafeArea(
+                top=True,
+                bottom=False,
+                content=ft.Container(
+                    width=min(420, getattr(page, "width", 400) or 400),
+                    padding=ft.Padding.only(left=20, right=20, top=top_pad, bottom=24),
+                    content=main_column,
+                ),
             )
         ],
     )

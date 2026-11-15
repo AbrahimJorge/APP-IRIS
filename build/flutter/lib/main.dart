@@ -1,426 +1,432 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui';
 
 import 'package:flet/flet.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as path;
-import 'package:path_provider/path_provider.dart' as path_provider;
-import 'package:flutter_web_plugins/url_strategy.dart';
-import 'package:window_manager/window_manager.dart';
+import 'package:serious_python/serious_python.dart';
 
-// `dart:ffi` (and therefore `package:serious_python/bridge.dart`,
-// `package:serious_python/serious_python.dart`) isn't available on web.
-// The conditional import below loads the real PythonBridge-backed runtime
-// on platforms where FFI exists; on web it resolves to a stub of the same
-// shape that just throws if invoked. `main` guards every use with
-// `kIsWeb` so the stub is never actually called.
-import 'native_runtime_stub.dart'
-    if (dart.library.ffi) 'native_runtime.dart' as nrt;
+import "flet_generated.dart";
+import 'python.dart';
 
-// All build-time (cookiecutter / jinja) declarations — extension imports and
-// list, python module name, boot screen config — live in this generated file
-// so that main.dart stays plain, editable Dart.
-import 'flet_generated.dart';
+const bool isProduction = bool.fromEnvironment('dart.vm.product');
 
-const bool isRelease = bool.fromEnvironment('dart.vm.product');
-
-// Drives the boot screen before any FletBackend exists. Seeded to `startingUp`
-// so the "preparing" stage never flashes on platforms/launches that don't
-// unpack the app bundle. Only Android's first launch after install/update
-// actually unpacks (see `_boot`), and only then is it switched to `preparing`.
-final ValueNotifier<BootStatus> _bootStatus =
-    ValueNotifier<BootStatus>(const BootStatus(BootStage.startingUp));
+const String assetPath = 'app/app.zip';
+const String pythonModuleName = "main";
+const bool hideLoadingPage =
+    bool.fromEnvironment("hideLoadingPage", defaultValue: false);
+const String errorExitUrl = "";
 
 String outLogFilename = "";
 
-// global vars
-List<String> _args = [];
-String pageUrl = "";
-String assetsDir = "";
-String appDir = "";
-Map<String, String> environmentVariables = Map.from(Platform.environment);
+// globalvars
+String _pageUrl = "";
+String _assetsDir = "";
+String _appDir = "";
+Map<String, String> _environmentVariables = {};
 
-void main(List<String> args) async {
-  // On web the URL strategy must be selected before ANYTHING reads the initial
-  // location: FletDeepLinkingBootstrap.install() (below) calls
-  // WidgetsFlutterBinding.ensureInitialized() and starts observing route pushes,
-  // and the first runApp() wires up the router. Whatever strategy is active at
-  // that point latches how the cold-start URL maps to a route — under Flutter's
-  // default hash strategy a hard refresh of `/apps/x` reads an empty fragment
-  // (route "/"), so the deep link is lost and the app rewrites the URL to "/".
-  // Applying the strategy that `flet build` baked into window.flet here, as the
-  // very first statement, keeps both the running URLs (no `/#/`) and cold-start
-  // deep links on the path strategy.
-  if (kIsWeb && getFletRouteUrlStrategy() == "path") {
-    usePathUrlStrategy();
-  }
+class _BootState {
+  final String message;
+  final String? error;
+  final bool done;
 
-  FletDeepLinkingBootstrap.install();
-
-  _args = List<String>.from(args);
-
-  var devPageUrl = const String.fromEnvironment("FLET_PAGE_URL");
-  if (devPageUrl != "") {
-    _args.addAll([devPageUrl, "--debug"]);
-  }
-
-  for (var ext in extensions) {
-    ext.ensureInitialized();
-  }
-
-  if (const bool.fromEnvironment("FLET_TEST")) {
-    // Under integration test (`flet test`), `BootHost` (a StatefulWidget whose
-    // initState awaits prepareApp() then setState()s) deadlocks the
-    // WidgetTester: `tester.pump()` blocks waiting for a frame that never
-    // arrives during this boot. Use the simpler FutureBuilder boot path (no
-    // animated boot-screen overlay), which the tester drives cleanly. The app
-    // itself — embedded Python over dart_bridge, FletApp — is identical.
-    runApp(FutureBuilder(
-      future: prepareApp(),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const SizedBox.shrink();
-        }
-        if (kIsWeb || (isDesktopPlatform() && _args.isNotEmpty)) {
-          return FletApp(
-            pageUrl: pageUrl,
-            assetsDir: assetsDir,
-            bootScreenName: bootScreenName,
-            bootScreenOptions: bootScreenOptions,
-            bootStatus: _bootStatus,
-            extensions: extensions,
-          );
-        }
-        return _ProdApp(args: args);
-      },
-    ));
-    return;
-  }
-
-  runApp(BootHost(args: args));
+  const _BootState({this.message = "", this.error, this.done = false});
 }
 
-/// Hosts the app together with a persistent boot screen overlay.
-///
-/// The boot screen is rendered once, at a fixed position above the app tree, so
-/// its animation runs continuously across both boot phases (preparing → starting
-/// up) instead of restarting when `prepareApp()` completes and the app tree is
-/// built underneath. The overlay fades out once the app reports it is ready.
-class BootHost extends StatefulWidget {
-  final List<String> args;
+final ValueNotifier<_BootState> _bootStatus =
+    ValueNotifier(const _BootState(message: "Preparando o IRIS..."));
 
-  const BootHost({super.key, required this.args});
-
-  @override
-  State<BootHost> createState() => _BootHostState();
-}
-
-class _BootHostState extends State<BootHost> {
-  bool _prepared = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _boot();
+void main() async {
+  if (isProduction) {
+    // ignore: avoid_returning_null_for_void
+    debugPrint = (String? message, {int? wrapWidth}) => null;
   }
 
-  Future<void> _boot() async {
-    // The "preparing" stage is only meaningful while the app bundle is being
-    // unpacked, which happens on Android's first launch after install/update.
-    // Everywhere else prepareApp() is fast, so staying in `startingUp` avoids
-    // flashing "Preparing…" every launch. Only switch to `preparing` if
-    // prepareApp is actually slow on Android (i.e. it's unpacking).
-    Timer? preparingTimer;
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-      preparingTimer = Timer(const Duration(milliseconds: 400), () {
-        _bootStatus.value = const BootStatus(BootStage.preparing);
-      });
+  runZonedGuarded(() async {
+    WidgetsFlutterBinding.ensureInitialized();
+
+    FletBackend.onAppReady = () {
+      _bootStatus.value = const _BootState(done: true);
+    };
+    FletBackend.onAppError = (error) {
+      _bootStatus.value = _BootState(error: error);
+    };
+
+    var extensions = getFletExtensions();
+    for (var ext in extensions) {
+      ext.ensureInitialized();
     }
+
+    runApp(FletBootApp(extensions: extensions));
+
     try {
       await prepareApp();
-    } catch (e) {
-      preparingTimer?.cancel();
-      _bootStatus.value = BootStatus(BootStage.preparing, error: e.toString());
-      return;
+      await runPythonApp();
+    } catch (e, stack) {
+      _bootStatus.value = _BootState(error: "$e\n$stack");
     }
-    preparingTimer?.cancel();
-    // Unpacking (if any) is done — hand off to the starting-up stage.
-    _bootStatus.value = const BootStatus(BootStage.startingUp);
-    if (!mounted) return;
-    setState(() => _prepared = true);
+  }, (Object exception, StackTrace stackTrace) {
+    writeToLog("Unhandled exception: $exception\n$stackTrace");
+  });
+}
+
+Future<void> prepareApp() async {
+  _bootStatus.value = const _BootState(message: "Preparando o IRIS...");
+  _appDir = await extractAssetZip(assetPath, checkHash: true);
+
+  // set current directory to app path
+  Directory.current = _appDir;
+
+  _assetsDir = path.join(_appDir, "assets");
+
+  outLogFilename = path.join(_appDir, "out.log");
+
+  _environmentVariables["FLET_PLATFORM"] = defaultTargetPlatform.name;
+
+  if (Platform.isWindows) {
+    // use TCP port on Windows
+    var tcpPort = await getUnusedPort();
+    _pageUrl = "tcp://localhost:$tcpPort";
+    _environmentVariables["FLET_SERVER_PORT"] = tcpPort.toString();
+  } else {
+    // use UDS on other platforms
+    _pageUrl = "flet.sock";
+    _environmentVariables["FLET_SERVER_UDS_PATH"] = _pageUrl;
   }
+
+  var errorsFilename = path.join(_appDir, "error.log");
+  _environmentVariables["FLET_ERROR_LOG"] = errorsFilename;
+  final File errorLogFile = File(errorsFilename);
+
+  errorLogFile.watch().listen((event) {
+    if (event.type == FileSystemEvent.create ||
+        event.type == FileSystemEvent.modify) {
+      errorLogFile.readAsString().then((stderr) {
+        writeToLog(stderr);
+        _bootStatus.value = _BootState(error: stderr);
+      });
+    }
+  });
+
+  if (!await errorLogFile.exists()) {
+    await errorLogFile.create();
+  } else {
+    await errorLogFile.writeAsString("");
+  }
+}
+
+Future<void> runPythonApp() async {
+  _bootStatus.value = const _BootState(message: "Preparando o IRIS...");
+
+  var result = await runPythonScript([
+    "-m",
+    pythonModuleName,
+  ], environmentVariables: _environmentVariables);
+
+  debugPrint("runPythonApp result: $result");
+
+  if (result != "") {
+    writeToLog(result);
+    _bootStatus.value = _BootState(error: result);
+  }
+}
+
+Future writeToLog(String message) async {
+  if (outLogFilename != "") {
+    var f = File(outLogFilename);
+    await f.writeAsString("$message\n", mode: FileMode.append, flush: true);
+  }
+}
+
+Future<int> getUnusedPort() {
+  return ServerSocket.bind(InternetAddress.anyIPv4, 0).then((socket) {
+    var port = socket.port;
+    socket.close();
+    return port;
+  });
+}
+
+class FletBootApp extends StatelessWidget {
+  final List<FletExtension> extensions;
+
+  const FletBootApp({super.key, required this.extensions});
 
   @override
   Widget build(BuildContext context) {
-    return Directionality(
-      textDirection: TextDirection.ltr,
-      child: Stack(
-        children: [
-          // The app builds underneath the overlay; while preparing it is just
-          // an empty placeholder (the opaque overlay covers it anyway).
-          _prepared ? _buildApp() : const SizedBox.shrink(),
-          _BootOverlay(status: _bootStatus),
-        ],
-      ),
+    return ValueListenableBuilder<_BootState>(
+      valueListenable: _bootStatus,
+      builder: (context, state, _) {
+        return Stack(
+          textDirection: TextDirection.ltr,
+          children: [
+            if (_pageUrl.isNotEmpty)
+              FletApp(
+                pageUrl: _pageUrl,
+                assetsDir: _assetsDir,
+                hideLoadingPage: true,
+                extensions: extensions,
+              ),
+            if (!state.done) _BootOverlay(state: state),
+          ],
+        );
+      },
     );
   }
-
-  Widget _buildApp() {
-    // In web + dev modes FletApp connects over its URL-scheme transport
-    // (websocket / TCP / UDS). In production prepareApp() created the native
-    // FFI bridges and we additionally run the embedded Python program.
-    if (kIsWeb || (isDesktopPlatform() && _args.isNotEmpty)) {
-      return FletApp(
-        pageUrl: pageUrl,
-        assetsDir: assetsDir,
-        bootScreenName: bootScreenName,
-        bootScreenOptions: bootScreenOptions,
-        bootStatus: _bootStatus,
-        extensions: extensions,
-      );
-    }
-    return _ProdApp(args: widget.args);
-  }
 }
 
-/// Production host: runs the embedded Python program alongside [FletApp] over
-/// the in-process PythonBridge FFI transport. If the program exits or errors,
-/// the failure is surfaced on the boot screen via [_bootStatus].
-class _ProdApp extends StatefulWidget {
-  final List<String> args;
-
-  const _ProdApp({required this.args});
-
+class _IrisLogoPainter extends CustomPainter {
   @override
-  State<_ProdApp> createState() => _ProdAppState();
-}
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width / 2;
+    final cy = size.height / 2;
 
-class _ProdAppState extends State<_ProdApp> {
-  @override
-  void initState() {
-    super.initState();
-    // A completed future means the Python program returned/exited prematurely
-    // (it normally runs the event loop until the app quits). On process reuse
-    // runPythonApp() returns a never-completing future, so this never fires.
-    runPythonApp(widget.args).then((result) {
-      if (!mounted) return;
-      _bootStatus.value = BootStatus(BootStage.startingUp,
-          error: result ?? "The app exited unexpectedly.");
-    }).catchError((Object e) {
-      if (!mounted) return;
-      _bootStatus.value = BootStatus(BootStage.startingUp, error: e.toString());
-    });
-  }
+    // 1. Esclera branca e contorno externo azul-marinho do olho do IRIS
+    final eyeWidth = size.width * 0.66;
+    final eyeHeight = size.height * 0.40;
+    final eyePath = Path()
+      ..moveTo(cx - eyeWidth / 2, cy)
+      ..quadraticBezierTo(cx, cy - eyeHeight, cx + eyeWidth / 2, cy)
+      ..quadraticBezierTo(cx, cy + eyeHeight, cx - eyeWidth / 2, cy)
+      ..close();
 
-  @override
-  Widget build(BuildContext context) {
-    return FletApp(
-      pageUrl: pageUrl,
-      assetsDir: assetsDir,
-      bootScreenName: bootScreenName,
-      bootScreenOptions: bootScreenOptions,
-      bootStatus: _bootStatus,
-      // PythonBridge-backed protocol channel + dedicated byte channels.
-      channelBuilder: nrt.channelBuilder,
-      dataChannelFactory: nrt.dataChannelFactory,
-      extensions: extensions,
+    final scleraPaint = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+    canvas.drawPath(eyePath, scleraPaint);
+
+    // 2. Íris azul vibrante (#1D5CD4) e meia-lua celeste (#60A5FA)
+    final irisRadius = eyeHeight * 0.48;
+    final irisLightPaint = Paint()
+      ..color = const Color(0xFF60A5FA)
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+    canvas.drawCircle(Offset(cx, cy), irisRadius, irisLightPaint);
+
+    final irisPrimaryPaint = Paint()
+      ..color = const Color(0xFF1D5CD4)
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+    canvas.drawArc(
+      Rect.fromCircle(center: Offset(cx, cy), radius: irisRadius),
+      -1.5708,
+      3.1416,
+      true,
+      irisPrimaryPaint,
     );
+
+    // 3. Pupila azul-marinho escuro (#0B132B)
+    final pupilRadius = irisRadius * 0.56;
+    final pupilPaint = Paint()
+      ..color = const Color(0xFF0B132B)
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+    canvas.drawCircle(Offset(cx, cy), pupilRadius, pupilPaint);
+
+    // 4. Reflexo branco na pupila
+    final highlightPaint = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+    canvas.drawCircle(
+      Offset(cx + pupilRadius * 0.35, cy - pupilRadius * 0.35),
+      pupilRadius * 0.28,
+      highlightPaint,
+    );
+
+    // 5. Contorno do olho (#0B132B)
+    final strokePaint = Paint()
+      ..color = const Color(0xFF0B132B)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = size.width * 0.045
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..isAntiAlias = true;
+    canvas.drawPath(eyePath, strokePaint);
   }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-/// Persistent boot screen overlay. Renders the boot screen once (so its
-/// animation never remounts across boot phases), then fades out when [status]
-/// reports `done`. Once dismissed it stays gone — later reconnects are handled
-/// by the app's own loading UI.
-class _BootOverlay extends StatefulWidget {
-  final ValueNotifier<BootStatus> status;
+class _BootOverlay extends StatelessWidget {
+  final _BootState state;
 
-  const _BootOverlay({required this.status});
-
-  @override
-  State<_BootOverlay> createState() => _BootOverlayState();
-}
-
-class _BootOverlayState extends State<_BootOverlay> {
-  bool _fadingOut = false;
-  bool _removed = false;
-
-  @override
-  void initState() {
-    super.initState();
-    widget.status.addListener(_onStatus);
-    _onStatus();
-  }
-
-  void _onStatus() {
-    if (_fadingOut || !widget.status.value.done) return;
-    // With a zero fade duration the AnimatedOpacity below completes
-    // synchronously, firing onEnd (and its setState) in the middle of this
-    // widget's own rebuild, which trips the framework's `!_dirty` assert in
-    // debug mode. Skip the animation and remove the overlay in one step.
-    final fadeMs = parseInt(bootScreenOptions["fade_out_duration"], 0)!;
-    setState(() {
-      _fadingOut = true;
-      if (fadeMs == 0) _removed = true;
-    });
-  }
-
-  @override
-  void dispose() {
-    widget.status.removeListener(_onStatus);
-    super.dispose();
-  }
+  const _BootOverlay({required this.state});
 
   @override
   Widget build(BuildContext context) {
-    if (_removed) return const SizedBox.shrink();
-    // Fade-out duration (ms) when the app becomes ready; 0 (default) = instant.
-    final fadeMs = parseInt(bootScreenOptions["fade_out_duration"], 0)!;
-    return IgnorePointer(
-      ignoring: _fadingOut,
-      child: AnimatedOpacity(
-        opacity: _fadingOut ? 0.0 : 1.0,
-        duration: Duration(milliseconds: fadeMs),
-        onEnd: () {
-          if (_fadingOut && !_removed) setState(() => _removed = true);
-        },
-        // resolveBootScreen is built once here (status changes update the
-        // message via the screen's own ValueListenableBuilder), so the spinner
-        // keeps animating across preparing → starting up.
-        // Use `builder:` rather than `home:` so this MaterialApp creates NO
-        // Navigator. A MaterialApp with `home` builds a Navigator with
-        // `reportsRouteUpdateToEngine: true`, which pushes the home route "/"
-        // to the browser URL on mount — clobbering a cold-start deep link
-        // (e.g. `/gallery`) before FletApp's real router reads it. The boot
-        // overlay never navigates, so it doesn't need a Navigator; this keeps
-        // theme/Directionality while leaving the URL untouched.
-        child: MaterialApp(
-          debugShowCheckedModeBanner: false,
-          builder: (context, _) => resolveBootScreen(
-            name: bootScreenName,
-            options: bootScreenOptions,
-            extensions: extensions,
-            status: widget.status,
-          ),
+    final isError = state.error != null;
+
+    if (isError && isProduction && errorExitUrl != "") {
+      Future.microtask(() {
+        SeriousPython.terminate();
+        openWebBrowser(errorExitUrl);
+      });
+      return const SizedBox.shrink();
+    }
+
+    if (hideLoadingPage && !isError) {
+      return const SizedBox.shrink();
+    }
+
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      home: Scaffold(
+        backgroundColor: const Color(0xFFF5F7FA),
+        body: SafeArea(
+          child: isError
+              ? Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Center(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.error_outline,
+                              color: Colors.red, size: 42),
+                          const SizedBox(height: 12),
+                          SelectableText(
+                            state.error!,
+                            style: const TextStyle(
+                              color: Color(0xFF0F1923),
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
+              : SizedBox(
+                  width: double.infinity,
+                  height: double.infinity,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      // Topo: "MAIS CLAREZA, MAIS AUTONOMIA"
+                      const Padding(
+                        padding: EdgeInsets.only(top: 44),
+                        child: Text(
+                          "MAIS CLAREZA, MAIS AUTONOMIA",
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Color(0xFF475569),
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.9,
+                          ),
+                        ),
+                      ),
+
+                      // Centro: Logotipo do olho do IRIS + Textos
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 32),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 148,
+                              height: 148,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: const Color(0xFFF0F4F9),
+                                border: Border.all(
+                                  color: const Color(0xFFE2E8F0),
+                                  width: 1.4,
+                                ),
+                              ),
+                              alignment: Alignment.center,
+                              child: Container(
+                                width: 88,
+                                height: 88,
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFE8F0FE),
+                                  borderRadius: BorderRadius.circular(24),
+                                ),
+                                child: CustomPaint(
+                                  painter: _IrisLogoPainter(),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 26),
+                            const Text(
+                              "IRIS",
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: Color(0xFF0F1923),
+                                fontSize: 34,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            const Text(
+                              "Intelligent Recognition &\nIdentification System",
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: Color(0xFF64748B),
+                                fontSize: 15,
+                                fontWeight: FontWeight.w400,
+                                height: 1.38,
+                              ),
+                            ),
+                            const SizedBox(height: 22),
+                            const Text(
+                              "Um novo jeito de\nreconhecer as cores.",
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: Color(0xFF1E293B),
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                height: 1.35,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+
+                      // Parte inferior: Barra de progresso azul + "Preparando o IRIS..."
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 42),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(4),
+                              child: const SizedBox(
+                                width: 132,
+                                height: 3.5,
+                                child: LinearProgressIndicator(
+                                  backgroundColor: Color(0xFFE2E8F0),
+                                  valueColor: AlwaysStoppedAnimation<Color>(
+                                    Color(0xFF1D5CD4),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              state.message.isNotEmpty
+                                  ? state.message
+                                  : "Preparando o IRIS...",
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Color(0xFF64748B),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
         ),
       ),
     );
   }
-}
-
-Future prepareApp() async {
-  if (!_args.contains("--debug") && isRelease) {
-    // ignore: avoid_returning_null_for_void
-    debugPrint = (String? message, {int? wrapWidth}) => null;
-  } else {
-    _args.remove("--debug");
-  }
-
-  // Linux desktop integration tests run under xvfb; waiting for the native
-  // ready-to-show callback can keep WidgetTester from reaching the remote
-  // tester connection.
-  await setupDesktop(
-    hideWindowOnStart: hideWindowOnStart,
-    waitUntilReadyToShow:
-        !(const bool.fromEnvironment("FLET_TEST") &&
-            defaultTargetPlatform == TargetPlatform.linux),
-  );
-
-  if (kIsWeb) {
-    // web mode - connect via HTTP. The URL strategy is applied in main() before
-    // runApp(); doing it here would be too late (see the note there).
-    pageUrl = Uri.base.toString();
-    assetsDir = getAssetsDir();
-  } else if (_args.isNotEmpty && isDesktopPlatform()) {
-    // developer mode
-    debugPrint("Flet app is running in Developer mode");
-    pageUrl = _args[0];
-    if (_args.length > 1) {
-      var pidFilePath = _args[1];
-      debugPrint("Args contain a path to PID file: $pidFilePath}");
-      var pidFile = await File(pidFilePath).create();
-      await pidFile.writeAsString("$pid");
-    }
-    if (_args.length > 2) {
-      assetsDir = _args[2];
-      debugPrint("Args contain a path assets directory: $assetsDir}");
-    }
-  } else {
-    // production mode
-    // resolve the app dir from the bundle (Android unpacks app.zip on first launch)
-    appDir = await nrt.getAppDir();
-
-    assetsDir = path.join(appDir, "assets");
-
-    // configure the app's storage directories
-    WidgetsFlutterBinding.ensureInitialized();
-
-    // FLET_APP_STORAGE_DATA — durable, app-private; also the cwd. Lives under
-    // the OS application-support dir (NOT the app bundle, which is read-only),
-    // so relative file writes / SQLite work and persist across app updates.
-    var appDataPath = path.join(
-        (await path_provider.getApplicationSupportDirectory()).path, "data");
-    if (!await Directory(appDataPath).exists()) {
-      await Directory(appDataPath).create(recursive: true);
-    }
-    Directory.current = appDataPath;
-
-    // FLET_APP_STORAGE_CACHE — regenerable; the OS may purge it.
-    var appCachePath = (await path_provider.getApplicationCacheDirectory()).path;
-    // FLET_APP_STORAGE_TEMP — volatile OS temp; may vanish between launches.
-    var appTempPath = (await path_provider.getTemporaryDirectory()).path;
-
-    environmentVariables.putIfAbsent("FLET_APP_STORAGE_DATA", () => appDataPath);
-    environmentVariables.putIfAbsent(
-        "FLET_APP_STORAGE_CACHE", () => appCachePath);
-    environmentVariables.putIfAbsent("FLET_APP_STORAGE_TEMP", () => appTempPath);
-
-    outLogFilename = path.join(appCachePath, "console.log");
-    environmentVariables.putIfAbsent("FLET_APP_CONSOLE", () => outLogFilename);
-
-    environmentVariables.putIfAbsent(
-        "FLET_PLATFORM", () => defaultTargetPlatform.name.toLowerCase());
-
-    // In production we use the in-process dart_bridge FFI transport (no UDS,
-    // no TCP — Python and Flutter share the process). Two bridges, both
-    // owned by `native_runtime.dart`:
-    //   protocol bridge — the Flet MsgPack channel (Dart ↔ Python).
-    //   exit bridge     — Python-only outbound channel carrying the exit
-    //                     code when `sys.exit(code)` is called inside the
-    //                     embedded interpreter. Replaces the legacy
-    //                     stdout-callback socket.
-    pageUrl = nrt.initBridges(environmentVariables);
-  }
-
-  if (!kIsWeb && assetsDir.isNotEmpty) {
-    environmentVariables.putIfAbsent("FLET_ASSETS_DIR", () => assetsDir);
-  }
-
-  return "";
-}
-
-Future<String?> runPythonApp(List<String> args) async {
-  // Process-reuse path: Android may keep the OS process alive across a
-  // back-button quit and restart only the Dart VM. libdart_bridge stays
-  // loaded, Python is still up. `initBridges()` already fired
-  // `dart_bridge_signal_dart_session` with the new ports — Python's
-  // session-restart handlers have rewired by now. Don't call into
-  // `SeriousPython.runProgram` again (it would no-op-return immediately
-  // anyway, but the never-completing-future park here keeps the
-  // FletApp's existing FutureBuilder rendering until the OS tears us
-  // down for real).
-  if (nrt.pythonAlreadyRunning) {
-    debugPrint(
-        "Python already initialized (process reuse) — skipping SeriousPython.runProgram");
-    return Completer<String>().future;
-  }
-  return nrt.runPython(
-    moduleName: pythonModuleName,
-    appDir: appDir,
-    outLogFilename: outLogFilename,
-    environmentVariables: environmentVariables,
-    args: args,
-  );
 }

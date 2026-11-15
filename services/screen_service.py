@@ -2,9 +2,11 @@ import asyncio
 import ctypes
 import io
 import json
+import os
 import socket
 import threading
 import time
+from collections import Counter
 import numpy as np
 import flet as ft
 
@@ -59,10 +61,9 @@ def _make_window_click_through(win):
 
 class MobileFloatingOverlay:
     """
-    Menu Flutuante sobreposto em Flet (page.overlay).
-    Permite arrastar o olho do IRIS na tela do celular, expandir opções
-    e identificar cores de pontos e áreas com retorno em tempo real,
-    reproduzindo exatamente o protótipo visual do projeto IRIS.
+    Menu Flutuante sobreposto em Flet (page.overlay) para fallback de desenvolvimento/preview.
+    Permite arrastar o olho do IRIS, expandir opções (Clique, Seleção e Desativar)
+    e identificar cores de pontos e áreas com retorno em tempo real.
     """
     def __init__(self, page: ft.Page, service):
         self.page = page
@@ -174,7 +175,9 @@ class MobileFloatingOverlay:
             ),
         )
 
-        # 5. Menu Popup de Opções (Fiel ao protótipo)
+        # 5. Menu Popup de Opções (Clique, Seleção e Desativar)
+        self.opt_clique_title = ft.Text(self.i18n.t("tab_clique", "Clique"), size=13.5, weight=ft.FontWeight.W_700, color="#1E293B")
+        self.opt_clique_desc = ft.Text(self.i18n.t("opt_clique_desc", "Usa o ponto exato da tela."), size=10.5, color="#64748B")
         self.opt_clique = ft.Container(
             border_radius=12,
             padding=ft.Padding.symmetric(horizontal=10, vertical=8),
@@ -200,14 +203,16 @@ class MobileFloatingOverlay:
                         spacing=2,
                         tight=True,
                         controls=[
-                            ft.Text("Clique", size=13.5, weight=ft.FontWeight.W_700, color="#1E293B"),
-                            ft.Text("Usa o ponto exato da tela.", size=10.5, color="#64748B"),
+                            self.opt_clique_title,
+                            self.opt_clique_desc,
                         ],
                     ),
                 ],
             ),
         )
 
+        self.opt_selecao_title = ft.Text(self.i18n.t("tab_selecao", "Seleção"), size=13.5, weight=ft.FontWeight.W_700, color="#1E293B")
+        self.opt_selecao_desc = ft.Text(self.i18n.t("opt_selecao_desc", "Marca uma área da tela."), size=10.5, color="#64748B")
         self.opt_selecao = ft.Container(
             border_radius=12,
             padding=ft.Padding.symmetric(horizontal=10, vertical=8),
@@ -233,8 +238,43 @@ class MobileFloatingOverlay:
                         spacing=2,
                         tight=True,
                         controls=[
-                            ft.Text("Seleção", size=13.5, weight=ft.FontWeight.W_700, color="#1E293B"),
-                            ft.Text("Marca uma área da tela.", size=10.5, color="#64748B"),
+                            self.opt_selecao_title,
+                            self.opt_selecao_desc,
+                        ],
+                    ),
+                ],
+            ),
+        )
+
+        self.opt_deactivate_title = ft.Text(self.i18n.t("opt_deactivate_title", "Desativar"), size=13.5, weight=ft.FontWeight.W_700, color="#DC2626")
+        self.opt_deactivate_desc = ft.Text(self.i18n.t("opt_deactivate_desc", "Encerra o menu flutuante."), size=10.5, color="#64748B")
+        self.opt_deactivate = ft.Container(
+            border_radius=12,
+            padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+            ink=True,
+            on_click=lambda _: self.close(),
+            content=ft.Row(
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Container(
+                        width=34,
+                        height=34,
+                        border_radius=10,
+                        bgcolor="#FEF2F2",
+                        alignment=ft.Alignment.CENTER,
+                        content=ft.Icon(
+                            ft.Icons.POWER_SETTINGS_NEW_ROUNDED,
+                            color="#DC2626",
+                            size=18,
+                        ),
+                    ),
+                    ft.Column(
+                        spacing=2,
+                        tight=True,
+                        controls=[
+                            self.opt_deactivate_title,
+                            self.opt_deactivate_desc,
                         ],
                     ),
                 ],
@@ -243,7 +283,7 @@ class MobileFloatingOverlay:
 
         self.options_card = ft.Container(
             visible=False,
-            width=215,
+            width=220,
             bgcolor="#FFFFFF",
             border=ft.Border.all(1.0, "#E2E8F0"),
             border_radius=16,
@@ -261,6 +301,8 @@ class MobileFloatingOverlay:
                     self.opt_clique,
                     ft.Divider(height=1, color="#F1F5F9"),
                     self.opt_selecao,
+                    ft.Divider(height=1, color="#F1F5F9"),
+                    self.opt_deactivate,
                 ],
             ),
         )
@@ -356,10 +398,10 @@ class MobileFloatingOverlay:
         pw = float(getattr(self.page, "width", 380) or 380)
         ph = float(getattr(self.page, "height", 800) or 800)
         if self.dock_side == "right":
-            self.options_card.left = max(10.0, self.btn_x - 225.0)
+            self.options_card.left = max(10.0, self.btn_x - 230.0)
         else:
-            self.options_card.left = min(pw - 225.0, self.btn_x + self.btn_size + 10.0)
-        self.options_card.top = max(40.0, min(ph - 160.0, self.btn_y - 10.0))
+            self.options_card.left = min(pw - 230.0, self.btn_x + self.btn_size + 10.0)
+        self.options_card.top = max(40.0, min(ph - 220.0, self.btn_y - 10.0))
 
     def _reposition_pill(self):
         pw = float(getattr(self.page, "width", 380) or 380)
@@ -399,15 +441,15 @@ class MobileFloatingOverlay:
         if new_mode == "clique":
             self.pill_swatch.visible = True
             self.pill_area_content.visible = False
-            self.pill_title.value = "Toque na tela"
-            self.pill_detail.value = "Identificar cor do ponto"
+            self.pill_title.value = self.i18n.t("waiting_click", "Toque na tela")
+            self.pill_detail.value = self.i18n.t("waiting_click_desc", "Identificar cor do ponto")
             self.opt_clique.bgcolor = "#EEF4FE"
             self.opt_selecao.bgcolor = None
         else:
             self.pill_swatch.visible = False
             self.pill_area_content.visible = False
-            self.pill_title.value = "Arraste na tela"
-            self.pill_detail.value = "Selecionar área"
+            self.pill_title.value = self.i18n.t("select_area_hint", "Selecione uma área")
+            self.pill_detail.value = self.i18n.t("drag_hint", "Arraste na tela para listar")
             self.opt_clique.bgcolor = None
             self.opt_selecao.bgcolor = "#EEF4FE"
 
@@ -482,7 +524,7 @@ class MobileFloatingOverlay:
 
         self.pill_swatch.visible = True
         self.pill_swatch.bgcolor = hex_code
-        self.pill_title.value = family
+        self.pill_title.value = self.i18n.translate_color(family)
         self.pill_detail.value = tone_detail
         self._reposition_pill()
         try:
@@ -579,9 +621,9 @@ class MobileFloatingOverlay:
             iw, ih = self.cached_image.size
 
             rx0 = max(0, min(int(min(x0, x1) * iw / pw), iw - 1))
-            rx1 = max(0, min(int(max(x0, x1) * iw / pw), iw - 1))
+            rx1 = max(0, min(int(round(max(x0, x1) * iw / pw)), iw))
             ry0 = max(0, min(int(min(y0, y1) * ih / ph), ih - 1))
-            ry1 = max(0, min(int(max(y0, y1) * ih / ph), ih - 1))
+            ry1 = max(0, min(int(round(max(y0, y1) * ih / ph)), ih))
 
             if (rx1 - rx0) < 5 or (ry1 - ry0) < 5:
                 return
@@ -590,32 +632,7 @@ class MobileFloatingOverlay:
             arr = np.array(cropped)
             if arr.ndim == 3 and arr.shape[2] >= 3:
                 pixels_rgb = arr[:, :, :3].reshape(-1, 3).astype(np.int32)
-                if len(pixels_rgb) > 1500:
-                    idx = np.random.choice(len(pixels_rgb), 1500, replace=False)
-                    pixels_rgb = pixels_rgb[idx]
-
-                distances, indices = self.dataset.query(pixels_rgb)
-                matched_names = self.dataset.get_names_by_indices(indices)
-
-                import pandas as pd
-                counts = pd.Series(matched_names).value_counts()
-                total = len(matched_names)
-
-                top_colors = []
-                for label, count in counts.head(4).items():
-                    pct = (count / total) * 100
-                    if pct < 3.0 and len(top_colors) >= 1:
-                        continue
-                    sel = (matched_names == label)
-                    mean_rgb = pixels_rgb[sel].mean(axis=0).astype(int)
-                    mr, mg, mb = int(mean_rgb[0]), int(mean_rgb[1]), int(mean_rgb[2])
-                    family, _, hex_code = self.dataset.classify_color(mr, mg, mb)
-                    top_colors.append({
-                        "name": family,
-                        "specific_name": label,
-                        "hex": hex_code,
-                        "pct": pct,
-                    })
+                top_colors = self.service.classify_screen_area(pixels_rgb, max_colors=4)
 
                 if top_colors:
                     self.pill_title.value = f"Área: {len(top_colors)} cores"
@@ -635,14 +652,23 @@ class MobileFloatingOverlay:
                                             bgcolor=c["hex"],
                                             border=ft.Border.all(1, "#CBD5E1"),
                                         ),
-                                        ft.Text(f"{c['name']} ({c['hex']})", size=11, weight=ft.FontWeight.W_600),
+                                        ft.Text(
+                                            f"{c['name']} · {c['specific_name']} ({c['hex']})",
+                                            size=11,
+                                            weight=ft.FontWeight.W_600,
+                                        ),
                                     ],
                                 ),
                                 ft.Container(
                                     padding=ft.Padding.symmetric(horizontal=6, vertical=2),
                                     border_radius=6,
                                     bgcolor="#EEF4FE",
-                                    content=ft.Text(f"{c['pct']:.0f}%", size=10, weight=ft.FontWeight.W_700, color="#1D5CD4"),
+                                    content=ft.Text(
+                                        f"{c['pct']:.0f}%",
+                                        size=10,
+                                        weight=ft.FontWeight.W_700,
+                                        color="#1D5CD4",
+                                    ),
                                 ),
                             ],
                         )
@@ -705,70 +731,133 @@ class MobileFloatingOverlay:
         self.service.stop()
 
     def on_language_changed(self):
-        pass
+        try:
+            self.opt_clique_title.value = self.i18n.t("tab_clique", "Clique")
+            self.opt_clique_desc.value = self.i18n.t("opt_clique_desc", "Usa o ponto exato da tela.")
+            self.opt_selecao_title.value = self.i18n.t("tab_selecao", "Seleção")
+            self.opt_selecao_desc.value = self.i18n.t("opt_selecao_desc", "Marca uma área da tela.")
+            self.opt_deactivate_title.value = self.i18n.t("opt_deactivate_title", "Desativar")
+            self.opt_deactivate_desc.value = self.i18n.t("opt_deactivate_desc", "Encerra o menu flutuante.")
+            if self.page:
+                self.page.update()
+        except Exception:
+            pass
 
 
 class AndroidOverlayBridge:
     """
     Ponte de integração entre o IRIS em Python e o serviço nativo Android FloatingOverlayService.
     Comunica-se via socket local TCP (127.0.0.1:18274).
-    Envia comandos e recebe eventos de toque/pixels, executando toda a classificação
+    Envia comandos e recebe eventos de toque/pixels e permissões, executando toda a classificação
     de cores no Python (ColorDatasetService e KDTree).
     """
+
+    PORT = 18274
 
     def __init__(self, service):
         self.service = service
         self.dataset = service.dataset
         self.i18n = service.i18n
+        self.port = self.PORT
         self.sock = None
         self.is_connected = False
         self.reader_thread = None
         self.running = False
         self._lock = threading.Lock()
 
+        # Estados de permissões sincronizados com o servidor nativo Android
+        self.overlay_granted = False
+        self.media_projection_granted = False
+        self._perm_event = threading.Event()
+        self._overlay_req_event = threading.Event()
+        self._capture_req_event = threading.Event()
+
     def connect(self, timeout: float = 1.2) -> bool:
         """Tenta conectar ao servidor nativo Android em localhost:18274."""
-        if self.is_connected and self.sock:
-            return True
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.settimeout(timeout)
-            s.connect(("127.0.0.1", 18274))
-            s.settimeout(None)
-            self.sock = s
-            self.is_connected = True
-            self.running = True
+        with self._lock:
+            if self.is_connected and self.sock:
+                return True
+            try:
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.settimeout(timeout)
+                s.connect(("127.0.0.1", self.port))
+                s.settimeout(None)
+                self.sock = s
+                self.is_connected = True
+                self.running = True
+            except Exception:
+                self.is_connected = False
+                self.sock = None
+                return False
 
+        if not self.reader_thread or not self.reader_thread.is_alive():
             self.reader_thread = threading.Thread(target=self._read_loop, daemon=True)
             self.reader_thread.start()
-            return True
-        except Exception:
-            self.is_connected = False
-            self.sock = None
-            return False
+        return True
 
-    def send(self, data: dict):
+    def send(self, data: dict) -> bool:
         """Envia um comando JSON com quebra de linha ao serviço nativo."""
         with self._lock:
             if not self.is_connected or not self.sock:
-                return
+                return False
             try:
                 line = json.dumps(data, ensure_ascii=False) + "\n"
                 self.sock.sendall(line.encode("utf-8"))
+                return True
             except Exception as e:
                 print(f"[AndroidOverlayBridge] Aviso envio socket: {e}")
                 self.is_connected = False
+                try:
+                    self.sock.close()
+                except Exception:
+                    pass
+                self.sock = None
+                return False
+
+    def check_permissions(self, timeout: float = 1.5) -> dict:
+        """Consulta o servidor nativo sobre o estado real de SYSTEM_ALERT_WINDOW e MediaProjection."""
+        if not self.is_connected and not self.connect(timeout=1.0):
+            return {"available": False, "overlay": False, "media_projection": False}
+        self._perm_event.clear()
+        if not self.send({"cmd": "check_permissions"}):
+            return {"available": False, "overlay": False, "media_projection": False}
+        self._perm_event.wait(timeout=timeout)
+        return {
+            "available": True,
+            "overlay": bool(self.overlay_granted),
+            "media_projection": bool(self.media_projection_granted),
+        }
+
+    def request_overlay_permission(self, timeout: float = 60.0) -> bool:
+        """Solicita abertura da tela Settings.ACTION_MANAGE_OVERLAY_PERMISSION e aguarda retorno ao app."""
+        if not self.is_connected and not self.connect(timeout=1.0):
+            return False
+        self._overlay_req_event.clear()
+        if not self.send({"cmd": "request_overlay_permission"}):
+            return False
+        self._overlay_req_event.wait(timeout=timeout)
+        return bool(self.overlay_granted)
+
+    def request_screen_capture(self, timeout: float = 45.0) -> bool:
+        """Solicita consentimento oficial do MediaProjectionManager e aguarda resposta do usuário."""
+        if not self.is_connected and not self.connect(timeout=1.0):
+            return False
+        self._capture_req_event.clear()
+        if not self.send({"cmd": "request_screen_capture"}):
+            return False
+        self._capture_req_event.wait(timeout=timeout)
+        return bool(self.media_projection_granted)
 
     def start_overlay(self) -> bool:
         """Solicita a inicialização do overlay nativo sobre outros aplicativos."""
         if not self.is_connected:
             if not self.connect():
                 return False
-        self.send({"cmd": "start"})
-        return True
+        return self.send({"cmd": "start"})
 
     def stop_overlay(self):
-        """Oculta o overlay nativo e desativa o serviço de primeiro plano."""
+        """Oculta o overlay nativo e desativa o serviço de primeiro plano e MediaProjection."""
+        self.media_projection_granted = False
         if self.is_connected:
             self.send({"cmd": "stop"})
 
@@ -786,13 +875,37 @@ class AndroidOverlayBridge:
             self.is_connected = False
 
     def _read_loop(self):
-        """Thread em segundo plano que recebe coordenadas e pixels do MediaProjection."""
+        """Thread em segundo plano que recebe eventos do Android e reconecta automaticamente se necessário."""
         buf = ""
-        while self.running and self.is_connected and self.sock:
+        while self.running:
+            if not self.is_connected or not self.sock:
+                if not self.service.is_running:
+                    break
+                time.sleep(0.8)
+                try:
+                    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    s.settimeout(1.2)
+                    s.connect(("127.0.0.1", 18274))
+                    s.settimeout(None)
+                    with self._lock:
+                        self.sock = s
+                        self.is_connected = True
+                    buf = ""
+                except Exception:
+                    continue
+
             try:
                 chunk = self.sock.recv(4096)
                 if not chunk:
-                    break
+                    with self._lock:
+                        self.is_connected = False
+                        try:
+                            if self.sock:
+                                self.sock.close()
+                        except Exception:
+                            pass
+                        self.sock = None
+                    continue
                 buf += chunk.decode("utf-8", errors="replace")
                 while "\n" in buf:
                     line, buf = buf.split("\n", 1)
@@ -805,31 +918,64 @@ class AndroidOverlayBridge:
                     except Exception as ex:
                         print(f"[AndroidOverlayBridge] Erro processando evento JSON: {ex}")
             except Exception:
-                break
-        self.is_connected = False
+                with self._lock:
+                    self.is_connected = False
+                    try:
+                        if self.sock:
+                            self.sock.close()
+                    except Exception:
+                        pass
+                    self.sock = None
+                if not self.service.is_running:
+                    break
+                time.sleep(0.5)
 
     def _handle_event(self, event: dict):
         evt_type = event.get("event")
+
+        # 0. Eventos de status e retorno de permissões nativas Android
+        if evt_type == "permissions_status":
+            self.overlay_granted = bool(event.get("overlay", False))
+            self.media_projection_granted = bool(event.get("media_projection", False))
+            self._perm_event.set()
+            return
+
+        if evt_type == "overlay_permission_result":
+            self.overlay_granted = bool(event.get("granted", False))
+            self._overlay_req_event.set()
+            self._perm_event.set()
+            return
+
+        if evt_type == "media_projection_result":
+            self.media_projection_granted = bool(event.get("granted", False))
+            self._capture_req_event.set()
+            self._perm_event.set()
+            if not self.media_projection_granted:
+                self.service._notify_permission_message(
+                    self.i18n.t(
+                        "perm_screen_capture_denied",
+                        "A captura da tela não foi autorizada. Não é possível identificar cores de outros aplicativos sem essa permissão.",
+                    )
+                )
+            return
 
         # 1. Pixel capturado na tela física por MediaProjection (Modo Clique)
         if evt_type == "pixel_sampled":
             r = int(event.get("r", 0))
             g = int(event.get("g", 0))
             b = int(event.get("b", 0))
-            x = int(event.get("x", 0))
-            y = int(event.get("y", 0))
 
-            family, tone_detail, hex_code = self.dataset.classify_color(r, g, b)
-            self.service.current_hex = hex_code
-            self.service.current_name = family
-            self.service.current_detail = tone_detail
+            res = self.service.classify_screen_pixel(r, g, b)
+            family_translated = self.i18n.translate_color(res["family"])
 
             # Responde ao serviço nativo com os dados classificados
             self.send({
                 "cmd": "result_single",
-                "hex": hex_code,
-                "name": family,
-                "detail": tone_detail
+                "hex": res["hex"],
+                "name": family_translated,
+                "family": res["family"],
+                "specific_name": res["specific_name"],
+                "detail": res["tone_detail"],
             })
 
         # 2. Amostra de pixels capturados na área selecionada (Modo Seleção)
@@ -839,41 +985,13 @@ class AndroidOverlayBridge:
                 return
             try:
                 pixels_rgb = np.array(raw_pixels, dtype=np.int32)
-                distances, indices = self.dataset.query(pixels_rgb)
-                if indices is not None:
-                    labels = self.dataset.names[indices]
-                    from collections import Counter
-                    counter = Counter(labels)
-                    total = len(labels)
+                top_colors = self.service.classify_screen_area(pixels_rgb, max_colors=5)
 
-                    top_colors = []
-                    for label, count in counter.most_common(5):
-                        pct = (count / total) * 100.0
-                        if pct < 3.0 and len(top_colors) >= 1:
-                            continue
-                        sel = (labels == label)
-                        mean_rgb = pixels_rgb[sel].mean(axis=0).astype(int)
-                        mr, mg, mb = int(mean_rgb[0]), int(mean_rgb[1]), int(mean_rgb[2])
-
-                        family, _, hex_code = self.dataset.classify_color(mr, mg, mb)
-                        top_colors.append({
-                            "name": family,
-                            "specific_name": label,
-                            "hex": hex_code,
-                            "pct": pct,
-                        })
-
-                    self.service.area_colors = top_colors
-                    if top_colors:
-                        self.service.current_hex = top_colors[0]["hex"]
-                        self.service.current_name = top_colors[0]["name"]
-                        self.service.current_detail = f"{top_colors[0]['specific_name']} · {top_colors[0]['hex']}"
-
-                    # Envia para a janela flutuante no Android renderizar o card de área
-                    self.send({
-                        "cmd": "result_area",
-                        "colors": top_colors
-                    })
+                # Envia para a janela flutuante no Android renderizar o card de área
+                self.send({
+                    "cmd": "result_area",
+                    "colors": top_colors,
+                })
             except Exception as e:
                 print(f"[AndroidOverlayBridge] Erro analisando área: {e}")
 
@@ -887,13 +1005,21 @@ class AndroidOverlayBridge:
             self.service.stop()
 
         elif evt_type == "capture_denied":
+            self.media_projection_granted = False
+            self._capture_req_event.set()
             print("[AndroidOverlayBridge] Captura de tela cancelada pelo usuário no Android.")
+            self.service._notify_permission_message(
+                self.i18n.t(
+                    "perm_screen_capture_denied",
+                    "A captura da tela não foi autorizada. Não é possível identificar cores de outros aplicativos sem essa permissão.",
+                )
+            )
 
 
 class ScreenFloatingService:
     """
     Serviço do Menu Flutuante Suspenso (Tela) para identificação de cores do desktop e celular.
-    Suporta modo Desktop (janelas nativas Tkinter) e modo Mobile (overlay nativo Flet).
+    Suporta modo Desktop (janelas nativas Tkinter) e modo Mobile (overlay nativo Android sobre outros apps).
     """
 
     _instance = None
@@ -905,19 +1031,20 @@ class ScreenFloatingService:
             cls._instance = ScreenFloatingService()
         return cls._instance
 
-    def __init__(self):
+    def __init__(self, page=None, dataset=None):
         self.is_available = True
         self.is_running = False
         self.mode = None
         self.is_menu_open = False
         self.dock_side = "right"
         self.on_status_change = None
-        self.page = None
+        self.page = page
         self.mobile_overlay = None
         self.android_bridge = None
 
-        self.dataset = ColorDatasetService()
-        self.dataset.load()
+        self.dataset = dataset or ColorDatasetService()
+        if not self.dataset.is_loaded:
+            threading.Thread(target=self.dataset.load, daemon=True).start()
 
         self.i18n = I18nService.get_instance()
         self.i18n.add_listener(self._on_language_changed)
@@ -942,7 +1069,7 @@ class ScreenFloatingService:
 
         self.btn_size = 56
         self.opt_w = 280
-        self.opt_h = 178
+        self.opt_h = 250
         self.pill_w = 248
         self.pill_h = 60
         self.ret_size = 32
@@ -960,8 +1087,240 @@ class ScreenFloatingService:
         self.is_drawing_area = False
         self.area_rect_id = None
 
+    # =========================================================================
+    # MÉTODOS DE CLASSIFICAÇÃO DE CORES DA TELA (COMPARTILHADOS E TESTÁVEIS)
+    # =========================================================================
+    def classify_screen_pixel(self, r: int, g: int, b: int) -> dict:
+        """Classifica um único pixel RGB da tela e atualiza o estado atual do serviço."""
+        family, tone_detail, hex_code = self.dataset.classify_color(r, g, b)
+        specific_name = self.dataset.get_closest_color_name(r, g, b)
+
+        self.current_hex = hex_code
+        self.current_name = family
+        self.current_detail = tone_detail
+
+        return {
+            "family": family,
+            "name": self.i18n.translate_color(family),
+            "tone_detail": tone_detail,
+            "detail": tone_detail,
+            "hex": hex_code,
+            "specific_name": specific_name,
+            "r": int(max(0, min(255, int(round(float(r)))))),
+            "g": int(max(0, min(255, int(round(float(g)))))),
+            "b": int(max(0, min(255, int(round(float(b)))))),
+        }
+
+    def classify_screen_area(self, pixels_rgb, max_colors: int = 5) -> list[dict]:
+        """Classifica uma matriz de pixels RGB da tela em cores predominantes e porcentagens."""
+        if pixels_rgb is None:
+            return []
+        arr = np.asarray(pixels_rgb, dtype=np.int32)
+        if arr.ndim == 3 and arr.shape[2] >= 3:
+            arr = arr[:, :, :3].reshape(-1, 3)
+        elif arr.ndim != 2 or arr.shape[1] < 3:
+            return []
+        else:
+            arr = arr[:, :3]
+
+        if len(arr) == 0:
+            return []
+
+        if len(arr) > 2500:
+            idx = np.random.choice(len(arr), 2500, replace=False)
+            arr = arr[idx]
+
+        distances, indices = self.dataset.query(arr)
+        top_colors = []
+
+        if indices is not None and self.dataset.names is not None:
+            labels = self.dataset.names[indices]
+            counter = Counter(labels)
+            total = len(labels)
+            if total == 0:
+                return []
+
+            for label, count in counter.most_common(max_colors):
+                pct = (count / total) * 100.0
+                if pct < 3.0 and len(top_colors) >= 1:
+                    continue
+                sel = labels == label
+                mean_rgb = arr[sel].mean(axis=0).astype(int)
+                mr, mg, mb = int(mean_rgb[0]), int(mean_rgb[1]), int(mean_rgb[2])
+
+                family, tone_detail, hex_code = self.dataset.classify_color(mr, mg, mb)
+                label_str = str(label)
+                top_colors.append({
+                    "name": self.i18n.translate_color(family),
+                    "family": family,
+                    "specific_name": label_str,
+                    "detail": f"{pct:.0f}% · {label_str} · {hex_code}",
+                    "tone_detail": tone_detail,
+                    "hex": hex_code,
+                    "pct": pct,
+                })
+        else:
+            # Fallback caso o dataset não esteja carregado
+            unknown_label = self.i18n.t("color_unknown", "Desconhecido")
+            family_groups = {}
+            total = len(arr)
+            for idx_p in range(total):
+                pr, pg, pb = int(arr[idx_p, 0]), int(arr[idx_p, 1]), int(arr[idx_p, 2])
+                fam, _, _ = self.dataset.classify_color(pr, pg, pb)
+                family_groups.setdefault(fam, []).append((pr, pg, pb))
+
+            sorted_groups = sorted(family_groups.items(), key=lambda kv: len(kv[1]), reverse=True)[:max_colors]
+            for fam, rgb_list in sorted_groups:
+                pct = (len(rgb_list) / total) * 100.0
+                if pct < 3.0 and len(top_colors) >= 1:
+                    continue
+                arr_rgb = np.array(rgb_list, dtype=np.float64)
+                mr, mg, mb = int(arr_rgb[:, 0].mean()), int(arr_rgb[:, 1].mean()), int(arr_rgb[:, 2].mean())
+                family, tone_detail, hex_code = self.dataset.classify_color(mr, mg, mb)
+                top_colors.append({
+                    "name": self.i18n.translate_color(family),
+                    "family": family,
+                    "specific_name": unknown_label,
+                    "detail": f"{pct:.0f}% · {unknown_label} · {hex_code}",
+                    "tone_detail": tone_detail,
+                    "hex": hex_code,
+                    "pct": pct,
+                })
+
+        self.area_colors = top_colors
+        if top_colors:
+            self.current_hex = top_colors[0]["hex"]
+            self.current_name = top_colors[0]["family"]
+            self.current_detail = f"{top_colors[0]['specific_name']} · {top_colors[0]['hex']}"
+
+        return top_colors
+
+    def sample_point(self, norm_x: float, norm_y: float, screen_rgb: np.ndarray = None) -> dict | None:
+        """
+        Amostra um ponto normalizado [0.0, 1.0] de um buffer de tela RGB (ou da tela física).
+        """
+        try:
+            nx = max(0.0, min(1.0, float(norm_x)))
+            ny = max(0.0, min(1.0, float(norm_y)))
+        except (ValueError, TypeError):
+            return None
+        if np.isnan(nx) or np.isnan(ny):
+            return None
+
+        if screen_rgb is not None and isinstance(screen_rgb, np.ndarray) and screen_rgb.size > 0:
+            h, w = screen_rgb.shape[:2]
+            px = max(0, min(int(nx * w), w - 1))
+            py = max(0, min(int(ny * h), h - 1))
+            pixel = screen_rgb[py, px]
+            r, g, b = int(pixel[0]), int(pixel[1]), int(pixel[2])
+            return self.classify_screen_pixel(r, g, b)
+
+        sw = getattr(self, "sw", 1920) or 1920
+        sh = getattr(self, "sh", 1080) or 1080
+        res = self._grab_screen_pixel(int(nx * sw), int(ny * sh))
+        if res is None:
+            return None
+        return self.classify_screen_pixel(res[0], res[1], res[2])
+
+    def sample_area(
+        self,
+        norm_x0: float,
+        norm_y0: float,
+        norm_x1: float,
+        norm_y1: float,
+        screen_rgb: np.ndarray = None,
+    ) -> list[dict]:
+        """
+        Amostra uma região retangular normalizada [0.0, 1.0] de um buffer de tela RGB.
+        """
+        try:
+            nx0 = max(0.0, min(1.0, float(norm_x0)))
+            ny0 = max(0.0, min(1.0, float(norm_y0)))
+            nx1 = max(0.0, min(1.0, float(norm_x1)))
+            ny1 = max(0.0, min(1.0, float(norm_y1)))
+        except (ValueError, TypeError):
+            return []
+        if any(np.isnan(v) for v in (nx0, ny0, nx1, ny1)):
+            return []
+
+        if screen_rgb is not None and isinstance(screen_rgb, np.ndarray) and screen_rgb.size > 0:
+            h, w = screen_rgb.shape[:2]
+            x0 = max(0, min(int(min(nx0, nx1) * w), w - 1))
+            x1 = max(0, min(int(round(max(nx0, nx1) * w)), w))
+            y0 = max(0, min(int(min(ny0, ny1) * h), h - 1))
+            y1 = max(0, min(int(round(max(ny0, ny1) * h)), h))
+            if (x1 - x0) < 3 or (y1 - y0) < 3:
+                return []
+            region = screen_rgb[y0:y1, x0:x1]
+            return self.classify_screen_area(region)
+
+        return []
+
+    def _notify_permission_message(self, message: str):
+        """Exibe um aviso amigável na interface Flet caso uma permissão seja negada ou cancelada."""
+        if not self.page or not message:
+            return
+        try:
+            snack = ft.SnackBar(
+                content=ft.Text(message, color="#FFFFFF", size=13),
+                bgcolor="#1E293B",
+                duration=4000,
+            )
+            self.page.overlay.append(snack)
+            snack.open = True
+            self.page.update()
+        except Exception as e:
+            print(f"[ScreenFloatingService] Aviso ao exibir mensagem: {e}")
+
+    def _prompt_dialog_async(self, title: str, description: str, confirm_text: str) -> asyncio.Future:
+        """Exibe um diálogo explicativo antes de abrir configurações/permissões do Android."""
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+
+        if not self.page:
+            fut.set_result(True)
+            return fut
+
+        def _close(confirmed: bool):
+            try:
+                dlg.open = False
+                self.page.update()
+            except Exception:
+                pass
+            if not fut.done():
+                fut.set_result(confirmed)
+
+        dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text(title, size=17, weight=ft.FontWeight.W_700, color="#0F1923"),
+            content=ft.Text(description, size=13.5, color="#475569"),
+            actions=[
+                ft.TextButton(
+                    self.i18n.t("perm_btn_cancel", "Cancelar"),
+                    on_click=lambda _: _close(False),
+                ),
+                ft.FilledButton(
+                    confirm_text,
+                    bgcolor="#1D5CD4",
+                    color="#FFFFFF",
+                    on_click=lambda _: _close(True),
+                ),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+
+        try:
+            self.page.overlay.append(dlg)
+            dlg.open = True
+            self.page.update()
+        except Exception:
+            if not fut.done():
+                fut.set_result(True)
+
+        return fut
+
     def start(self, on_status_change=None, page=None):
-        """Ativa o menu flutuante suspenso."""
+        """Ativa o menu flutuante suspenso verificando as permissões necessárias."""
         self.on_status_change = on_status_change
         if page:
             self.page = page
@@ -988,54 +1347,162 @@ class ScreenFloatingService:
                     pass
             return
 
-        # 2. Modo Mobile (Android: Janela flutuante real sobre outros aplicativos)
+        # 2. Modo Mobile Android: Verifica permissões nativas (SYSTEM_ALERT_WINDOW e MediaProjection)
+        # antes de considerar o overlay ativo.
+        if not self.android_bridge:
+            self.android_bridge = AndroidOverlayBridge(self)
+
+        if self.page and hasattr(self.page, "run_task"):
+            self.page.run_task(self._start_mobile_async)
+        else:
+            threading.Thread(target=self._start_mobile_sync, daemon=True).start()
+
+    async def _start_mobile_async(self):
+        """Fluxo assíncrono completo de verificação e solicitação de permissões no Android (Objetivos 3.3 e 3.4)."""
+        perms = await asyncio.to_thread(self.android_bridge.check_permissions, 1.5)
+
+        if perms.get("available"):
+            # Passo 1: Verificar permissão de sobreposição (SYSTEM_ALERT_WINDOW / Settings.canDrawOverlays)
+            overlay_ok = perms.get("overlay", False)
+            if not overlay_ok:
+                proceed = await self._prompt_dialog_async(
+                    self.i18n.t("perm_overlay_title", "Permissão de sobreposição"),
+                    self.i18n.t(
+                        "perm_overlay_desc",
+                        "Para exibir o botão flutuante do IRIS sobre outros aplicativos, autorize 'Sobrepor a outros apps' nas configurações do Android.",
+                    ),
+                    self.i18n.t("perm_btn_open_settings", "Abrir configurações"),
+                )
+                if not proceed:
+                    self.is_running = False
+                    if self.on_status_change:
+                        self.on_status_change(False)
+                    self._notify_permission_message(
+                        self.i18n.t(
+                            "perm_overlay_denied",
+                            "A permissão de sobreposição não foi concedida. O menu flutuante externo não pôde ser ativado.",
+                        )
+                    )
+                    return
+
+                # Direciona para a tela de configurações e aguarda o retorno ao IRIS
+                overlay_ok = await asyncio.to_thread(self.android_bridge.request_overlay_permission, 90.0)
+                if not overlay_ok:
+                    # Verifica novamente com Settings.canDrawOverlays()
+                    recheck = await asyncio.to_thread(self.android_bridge.check_permissions, 1.5)
+                    overlay_ok = recheck.get("overlay", False)
+
+                if not overlay_ok:
+                    self.is_running = False
+                    if self.on_status_change:
+                        self.on_status_change(False)
+                    self._notify_permission_message(
+                        self.i18n.t(
+                            "perm_overlay_denied",
+                            "A permissão de sobreposição não foi concedida. O menu flutuante externo não pôde ser ativado.",
+                        )
+                    )
+                    return
+
+            # Passo 2: Verificar consentimento de captura de tela (MediaProjection)
+            capture_ok = perms.get("media_projection", False)
+            if not capture_ok:
+                proceed_cap = await self._prompt_dialog_async(
+                    self.i18n.t("perm_screen_capture_title", "Captura de tela para leitura de cores"),
+                    self.i18n.t(
+                        "perm_screen_capture_desc",
+                        "O IRIS solicitará permissão do Android para capturar pixels da tela exclusivamente para identificar cores nos modos Clique e Seleção.",
+                    ),
+                    self.i18n.t("perm_btn_continue", "Continuar"),
+                )
+                if not proceed_cap:
+                    self.is_running = False
+                    if self.on_status_change:
+                        self.on_status_change(False)
+                    self._notify_permission_message(
+                        self.i18n.t(
+                            "perm_screen_capture_denied",
+                            "A captura da tela não foi autorizada. Não é possível identificar cores de outros aplicativos sem essa permissão.",
+                        )
+                    )
+                    return
+
+                capture_ok = await asyncio.to_thread(self.android_bridge.request_screen_capture, 45.0)
+                if not capture_ok:
+                    self.is_running = False
+                    if self.on_status_change:
+                        self.on_status_change(False)
+                    return
+
+            # Ambas as permissões confirmadas: inicia o serviço nativo Android
+            self.is_running = True
+            started_native = await asyncio.to_thread(self.android_bridge.start_overlay)
+            if started_native:
+                if self.on_status_change:
+                    try:
+                        self.on_status_change(True)
+                    except Exception:
+                        pass
+                return
+
+        # Fallback caso o servidor nativo não esteja disponível (ex: preview de desenvolvimento sem APK)
+        try:
+            import flet_permission_handler as fph
+            perm = fph.PermissionHandler()
+            if self.page and hasattr(self.page, "services") and perm not in self.page.services:
+                self.page.services.append(perm)
+            status = await perm.get_status(fph.Permission.SYSTEM_ALERT_WINDOW)
+            if status != fph.PermissionStatus.GRANTED:
+                req_res = await perm.request(fph.Permission.SYSTEM_ALERT_WINDOW)
+                if req_res != fph.PermissionStatus.GRANTED:
+                    self.is_running = False
+                    if self.on_status_change:
+                        self.on_status_change(False)
+                    self._notify_permission_message(
+                        self.i18n.t(
+                            "perm_overlay_denied",
+                            "A permissão de sobreposição não foi concedida. O menu flutuante externo não pôde ser ativado.",
+                        )
+                    )
+                    return
+        except Exception:
+            pass
+
         self.is_running = True
+        if not self.mobile_overlay and self.page:
+            self.mobile_overlay = MobileFloatingOverlay(self.page, self)
+        if self.mobile_overlay:
+            self.mobile_overlay.show()
         if self.on_status_change:
             try:
                 self.on_status_change(True)
             except Exception:
                 pass
 
-        # Solicita permissão SYSTEM_ALERT_WINDOW de forma segura no Android
-        try:
-            import flet_permission_handler as fph
-            if self.page and hasattr(self.page, "run_task"):
-                async def _req_overlay():
-                    try:
-                        perm = fph.PermissionHandler()
-                        if hasattr(self.page, "services") and perm not in self.page.services:
-                            self.page.services.append(perm)
-                        status = await perm.get_status(fph.Permission.SYSTEM_ALERT_WINDOW)
-                        if status != fph.PermissionStatus.GRANTED:
-                            req_res = await perm.request(fph.Permission.SYSTEM_ALERT_WINDOW)
-                            if req_res != fph.PermissionStatus.GRANTED:
-                                await perm.open_app_settings()
-                    except Exception as pe:
-                        print(f"Aviso permissao overlay: {pe}")
-                self.page.run_task(_req_overlay)
-        except Exception:
-            pass
-
-        # Inicializa a ponte nativa Android (FloatingOverlayService)
-        if not self.android_bridge:
-            self.android_bridge = AndroidOverlayBridge(self)
-
-        started_native = self.android_bridge.start_overlay()
-        if started_native:
-            # Menu flutuante real do sistema Android iniciado com sucesso sobre outros apps!
-            return
-
-        # Fallback de desenvolvimento: caso o serviço nativo não esteja presente
-        # (ex: visualização no ambiente de desenvolvimento/preview Flet sem APK compilado),
-        # utiliza a sobreposição em Flet como camada auxiliar.
-        if not self.mobile_overlay and self.page:
-            self.mobile_overlay = MobileFloatingOverlay(self.page, self)
-        if self.mobile_overlay:
-            self.mobile_overlay.show()
-        return
+    def _start_mobile_sync(self):
+        """Fallback síncrono quando não há loop Flet ativo."""
+        perms = self.android_bridge.check_permissions(1.5)
+        if perms.get("available"):
+            if not perms.get("overlay", False):
+                if not self.android_bridge.request_overlay_permission(60.0):
+                    self.is_running = False
+                    if self.on_status_change:
+                        self.on_status_change(False)
+                    return
+            if not perms.get("media_projection", False):
+                if not self.android_bridge.request_screen_capture(45.0):
+                    self.is_running = False
+                    if self.on_status_change:
+                        self.on_status_change(False)
+                    return
+            self.is_running = True
+            if self.android_bridge.start_overlay():
+                if self.on_status_change:
+                    self.on_status_change(True)
+                return
 
     def stop(self):
-        """Desativa o menu flutuante e oculta as janelas."""
+        """Desativa o menu flutuante, libera a sessão de captura e oculta as janelas."""
         self.is_running = False
         self.mode = None
         self.is_menu_open = False
@@ -1185,9 +1652,6 @@ class ScreenFloatingService:
             pass
         self.root = None
 
-    
-    
-    
     def _build_button_window(self):
         self.btn_win = tk.Toplevel(self.root)
         self.btn_win.overrideredirect(True)
@@ -1303,9 +1767,6 @@ class ScreenFloatingService:
             if self.btn_win:
                 self.btn_win.attributes("-alpha", 0.75)
 
-    
-    
-    
     def _build_options_window(self):
         self.options_win = tk.Toplevel(self.root)
         self.options_win.overrideredirect(True)
@@ -1339,12 +1800,13 @@ class ScreenFloatingService:
         desc1 = self.i18n.t("opt_clique_desc")
         title2 = self.i18n.t("tab_selecao") + (self.i18n.t("active_badge") if is_sel_active else "")
         desc2 = self.i18n.t("opt_selecao_desc")
+        title3 = self.i18n.t("opt_deactivate_title", "Desativar")
+        desc3 = self.i18n.t("opt_deactivate_desc", "Encerra o menu flutuante.")
 
         f_title = ("Segoe UI", 10, "bold")
         f_desc = ("Segoe UI", 8)
         text_w = self.opt_w - 76
 
-        
         t1_temp = self.opt_canvas.create_text(62, 10, text=title1, font=f_title, anchor="nw")
         t1_box = self.opt_canvas.bbox(t1_temp)
         t1_h = (t1_box[3] - t1_box[1]) if t1_box else 18
@@ -1361,66 +1823,64 @@ class ScreenFloatingService:
         d2_box = self.opt_canvas.bbox(d2_temp)
         d2_h = (d2_box[3] - d2_box[1]) if d2_box else 14
 
+        t3_temp = self.opt_canvas.create_text(62, 10, text=title3, font=f_title, anchor="nw")
+        t3_box = self.opt_canvas.bbox(t3_temp)
+        t3_h = (t3_box[3] - t3_box[1]) if t3_box else 18
+
+        d3_temp = self.opt_canvas.create_text(62, 10 + t3_h + 3, text=desc3, font=f_desc, anchor="nw", width=text_w)
+        d3_box = self.opt_canvas.bbox(d3_temp)
+        d3_h = (d3_box[3] - d3_box[1]) if d3_box else 14
+
         self.opt_canvas.delete("all")
 
-        
-        card1_h = max(72, 14 + t1_h + 3 + d1_h + 16)
-        card2_h = max(72, 14 + t2_h + 3 + d2_h + 16)
+        card1_h = max(68, 12 + t1_h + 3 + d1_h + 14)
+        card2_h = max(68, 12 + t2_h + 3 + d2_h + 14)
+        card3_h = max(62, 10 + t3_h + 2 + d3_h + 12)
 
-        y1 = 12
-        y2 = y1 + card1_h + 10
-        self.opt_h = y2 + card2_h + 12
+        y1 = 10
+        y2 = y1 + card1_h + 8
+        y3 = y2 + card2_h + 8
+        self.opt_h = y3 + card3_h + 10
 
         self.opt_canvas.config(width=self.opt_w, height=self.opt_h)
 
-        
         self._draw_rounded_rect(
             self.opt_canvas, 2, 2, self.opt_w - 2, self.opt_h - 2, radius=16, fill="#FFFFFF", outline="#E2E8F0", width=1.5
         )
 
-        
+        # Opção 1: Clique
         clique_bg = "#EEF4FE" if is_clique_active else "#F8FAFC"
         clique_border = "#1D5CD4" if is_clique_active else "#E2E8F0"
         self._draw_rounded_rect(
             self.opt_canvas, 10, y1, self.opt_w - 10, y1 + card1_h, radius=12, fill=clique_bg, outline=clique_border, width=1.5
         )
-
         icon1_y = y1 + (card1_h - 36) // 2
         self.opt_canvas.create_oval(18, icon1_y, 54, icon1_y + 36, fill="#FFFFFF", outline="#E2E8F0", width=1)
-        self.opt_canvas.create_text(
-            36, icon1_y + 18, text="✛", font=("Segoe UI", 13, "bold"), fill="#1D5CD4"
-        )
+        self.opt_canvas.create_text(36, icon1_y + 18, text="✛", font=("Segoe UI", 13, "bold"), fill="#1D5CD4")
+        self.opt_canvas.create_text(62, y1 + 12, text=title1, font=f_title, fill="#0F172A", anchor="nw")
+        self.opt_canvas.create_text(62, y1 + 12 + t1_h + 2, text=desc1, font=f_desc, fill="#64748B", anchor="nw", width=text_w)
 
-        self.opt_canvas.create_text(
-            62, y1 + 13, text=title1,
-            font=f_title, fill="#0F172A", anchor="nw"
-        )
-        self.opt_canvas.create_text(
-            62, y1 + 13 + t1_h + 3, text=desc1,
-            font=f_desc, fill="#64748B", anchor="nw", width=text_w
-        )
-
-        
+        # Opção 2: Seleção
         sel_bg = "#EEF4FE" if is_sel_active else "#F8FAFC"
         sel_border = "#1D5CD4" if is_sel_active else "#E2E8F0"
         self._draw_rounded_rect(
             self.opt_canvas, 10, y2, self.opt_w - 10, y2 + card2_h, radius=12, fill=sel_bg, outline=sel_border, width=1.5
         )
-
         icon2_y = y2 + (card2_h - 36) // 2
         self.opt_canvas.create_oval(18, icon2_y, 54, icon2_y + 36, fill="#FFFFFF", outline="#E2E8F0", width=1)
-        self.opt_canvas.create_text(
-            36, icon2_y + 18, text="⬚", font=("Segoe UI", 13, "bold"), fill="#1D5CD4"
-        )
+        self.opt_canvas.create_text(36, icon2_y + 18, text="⬚", font=("Segoe UI", 13, "bold"), fill="#1D5CD4")
+        self.opt_canvas.create_text(62, y2 + 12, text=title2, font=f_title, fill="#0F172A", anchor="nw")
+        self.opt_canvas.create_text(62, y2 + 12 + t2_h + 2, text=desc2, font=f_desc, fill="#64748B", anchor="nw", width=text_w)
 
-        self.opt_canvas.create_text(
-            62, y2 + 13, text=title2,
-            font=f_title, fill="#0F172A", anchor="nw"
+        # Opção 3: Desativar
+        self._draw_rounded_rect(
+            self.opt_canvas, 10, y3, self.opt_w - 10, y3 + card3_h, radius=12, fill="#FEF2F2", outline="#FECACA", width=1.2
         )
-        self.opt_canvas.create_text(
-            62, y2 + 13 + t2_h + 3, text=desc2,
-            font=f_desc, fill="#64748B", anchor="nw", width=text_w
-        )
+        icon3_y = y3 + (card3_h - 36) // 2
+        self.opt_canvas.create_oval(18, icon3_y, 54, icon3_y + 36, fill="#FFFFFF", outline="#FECACA", width=1)
+        self.opt_canvas.create_text(36, icon3_y + 18, text="✕", font=("Segoe UI", 11, "bold"), fill="#DC2626")
+        self.opt_canvas.create_text(62, y3 + 10, text=title3, font=f_title, fill="#DC2626", anchor="nw")
+        self.opt_canvas.create_text(62, y3 + 10 + t3_h + 2, text=desc3, font=f_desc, fill="#64748B", anchor="nw", width=text_w)
 
         def on_options_click(event):
             x, y = event.x, event.y
@@ -1429,6 +1889,8 @@ class ScreenFloatingService:
                     self.toggle_mode("clique")
                 elif y2 <= y <= y2 + card2_h:
                     self.toggle_mode("selecao")
+                elif y3 <= y <= y3 + card3_h:
+                    self.stop()
 
         self.opt_canvas.bind("<ButtonPress-1>", on_options_click)
 
@@ -1517,9 +1979,6 @@ class ScreenFloatingService:
         if self.btn_win and not self.is_menu_open:
             self.btn_win.attributes("-alpha", 0.75)
 
-    
-    
-    
     def _build_pill_window(self):
         self.pill_win = tk.Toplevel(self.root)
         self.pill_win.overrideredirect(True)
@@ -1544,9 +2003,6 @@ class ScreenFloatingService:
     def _render_pill_card(self):
         self.pill_canvas.delete("all")
 
-        
-        
-        
         if self.mode == "selecao" and self.area_colors:
             num_items = len(self.area_colors)
             self.pill_w = 272
@@ -1555,33 +2011,27 @@ class ScreenFloatingService:
             self.pill_h = 44 + num_items * row_step
             self.pill_canvas.config(width=self.pill_w, height=self.pill_h)
 
-            
             self._draw_rounded_rect(
                 self.pill_canvas, 2, 2, self.pill_w - 2, self.pill_h - 2, radius=16, fill="#FFFFFF", outline="#E2E8F0", width=1.5
             )
 
-            
             self.pill_canvas.create_text(
                 16, 20, text=self.i18n.t("area_colors_title").upper(),
                 font=("Segoe UI", 8, "bold"), fill="#64748B", anchor="w"
             )
 
-            
             for i, item in enumerate(self.area_colors):
                 y = 36 + i * row_step
 
-                
                 self._draw_rounded_rect(
                     self.pill_canvas, 8, y, self.pill_w - 8, y + item_h, radius=12, fill="#F8FAFC", outline="#E2E8F0", width=1
                 )
 
-                
                 swatch_y = y + (item_h - 36) // 2
                 self._draw_rounded_rect(
                     self.pill_canvas, 16, swatch_y, 52, swatch_y + 36, radius=9, fill=item["hex"], outline="#CBD5E1", width=1
                 )
 
-                
                 t_id = self.pill_canvas.create_text(
                     58, y + 8, text=item["name"],
                     font=("Segoe UI", 10, "bold"), fill="#0F172A", anchor="nw"
@@ -1593,7 +2043,6 @@ class ScreenFloatingService:
                     font=("Segoe UI", 7), fill="#64748B", anchor="nw", width=self.pill_w - 118
                 )
 
-                
                 badge_w = 40
                 badge_h = 24
                 bx2 = self.pill_w - 14
@@ -1607,9 +2056,6 @@ class ScreenFloatingService:
                     font=("Segoe UI", 8, "bold"), fill="#1D5CD4", anchor="center"
                 )
 
-        
-        
-        
         elif self.mode == "selecao" and not self.area_colors:
             title_text = self.i18n.t("select_area_hint")
             detail_text = self.i18n.t("drag_hint")
@@ -1634,7 +2080,6 @@ class ScreenFloatingService:
                 self.pill_canvas, 2, 2, self.pill_w - 2, self.pill_h - 2, radius=20, fill="#FFFFFF", outline="#E2E8F0", width=1.5
             )
 
-            
             self.pill_canvas.create_oval(14, 22, 50, 58, fill="#EEF4FE", outline="#D0E1FD", width=1)
             self.pill_canvas.create_text(
                 32, 40, text="⬚", font=("Segoe UI", 13, "bold"), fill="#1D5CD4", anchor="center"
@@ -1651,9 +2096,6 @@ class ScreenFloatingService:
                 font=f_detail, fill="#64748B", anchor="nw", width=self.pill_w - 68
             )
 
-        
-        
-        
         else:
             is_waiting = self.current_name in ("Aguardando clique", "Waiting for click", "")
             if is_waiting:
@@ -1758,9 +2200,6 @@ class ScreenFloatingService:
             self.current_detail = f"{colors[0]['specific_name']} · {colors[0]['hex']}"
         self.show_pill()
 
-    
-    
-    
     def _build_reticle_window(self):
         self.reticle_win = tk.Toplevel(self.root)
         self.reticle_win.overrideredirect(True)
@@ -1882,10 +2321,19 @@ class ScreenFloatingService:
             if res is None:
                 return
             r, g, b = res
-            family, tone_detail, hex_code = self.dataset.classify_color(r, g, b)
+            classified = self.classify_screen_pixel(r, g, b)
 
             if self.root:
-                self.root.after(0, self._apply_sampled_color, hex_code, family, tone_detail, x, y, is_final)
+                self.root.after(
+                    0,
+                    self._apply_sampled_color,
+                    classified["hex"],
+                    classified["family"],
+                    classified["tone_detail"],
+                    x,
+                    y,
+                    is_final,
+                )
         except Exception as e:
             print(f"Erro ao capturar pixel da tela: {e}")
 
@@ -1894,9 +2342,6 @@ class ScreenFloatingService:
         if is_final:
             self._show_reticle_at(x, y)
 
-    
-    
-    
     def _build_overlay_window(self):
         self.overlay_win = tk.Toplevel(self.root)
         self.overlay_win.overrideredirect(True)
@@ -2023,18 +2468,16 @@ class ScreenFloatingService:
 
             pixels_rgb = None
 
-            
             try:
                 import mss
                 with mss.mss() as sct:
                     region = {"top": y, "left": x, "width": w, "height": h}
                     shot = sct.grab(region)
-                    arr = np.array(shot)  
+                    arr = np.array(shot)
                     pixels_rgb = arr[:, :, [2, 1, 0]].reshape(-1, 3)
             except Exception:
                 pass
 
-            
             if pixels_rgb is None or len(pixels_rgb) == 0:
                 try:
                     from PIL import ImageGrab
@@ -2047,43 +2490,12 @@ class ScreenFloatingService:
             if pixels_rgb is None or len(pixels_rgb) == 0:
                 return
 
-            from collections import Counter
-            if len(pixels_rgb) > 2500:
-                idx = np.random.choice(len(pixels_rgb), 2500, replace=False)
-                pixels_rgb = pixels_rgb[idx]
-
-            distances, indices = self.dataset.query(pixels_rgb)
-            if indices is not None:
-                labels = self.dataset.names[indices]
-                counter = Counter(labels)
-                total = len(labels)
-
-                top_colors = []
-                for label, count in counter.most_common(5):
-                    pct = (count / total) * 100.0
-                    
-                    if pct < 3.0 and len(top_colors) >= 1:
-                        continue
-                    sel = labels == label
-                    mean_rgb = pixels_rgb[sel].mean(axis=0).astype(int)
-                    mr, mg, mb = int(mean_rgb[0]), int(mean_rgb[1]), int(mean_rgb[2])
-
-                    family, _, hex_code = self.dataset.classify_color(mr, mg, mb)
-                    top_colors.append({
-                        "name": family,
-                        "specific_name": label,
-                        "hex": hex_code,
-                        "pct": pct,
-                    })
-
-                if self.root:
-                    self.root.after(0, self.update_area_colors, top_colors)
+            top_colors = self.classify_screen_area(pixels_rgb, max_colors=5)
+            if top_colors and self.root:
+                self.root.after(0, self.update_area_colors, top_colors)
         except Exception as e:
             print(f"Erro na análise de área da tela: {e}")
 
-    
-    
-    
     def _grab_screen_pixel(self, x: int, y: int) -> tuple[int, int, int] | None:
         """Captura cor RGB de um único pixel na tela de forma 1:1 (ordem R, G, B correta)."""
         # 1. Tenta MSS

@@ -1,12 +1,15 @@
+import asyncio
 import ctypes
 import flet as ft
 
 from theme import COLOR_BG
+from views.splash_view import SplashView
 from views.home_view import HomeView
 from views.camera_view import CameraView
 from views.image_view import ImageView
 from views.settings_view import SettingsView
 from views.daltonism_test_view import DaltonismTestView
+from services.color_dataset import ColorDatasetService
 from services.i18n_service import I18nService
 
 if hasattr(ctypes, "windll"):
@@ -36,12 +39,14 @@ def main(page: ft.Page):
         except Exception:
             pass
 
+    app_ready = False
+
     def route_change(e=None):
+        if not app_ready:
+            return
         page.views.clear()
 
-
         page.views.append(HomeView(page))
-
 
         if page.route == "/camera":
             page.views.append(CameraView(page))
@@ -81,7 +86,26 @@ def main(page: ft.Page):
 
     i18n.add_listener(on_language_changed)
 
-    route_change()
+    # Exibe a Splash Screen customizada do IRIS imediatamente enquanto prepara os serviços
+    page.views.clear()
+    page.views.append(SplashView(page))
+    page.update()
+
+    async def _startup_prepare():
+        nonlocal app_ready
+        try:
+            await asyncio.to_thread(ColorDatasetService().load)
+        except Exception as ex:
+            print(f"Aviso ao pré-carregar dataset na inicialização: {ex}")
+        app_ready = True
+        route_change()
+
+    if hasattr(page, "run_task"):
+        page.run_task(_startup_prepare)
+    else:
+        ColorDatasetService().load()
+        app_ready = True
+        route_change()
 
 
 if __name__ == "__main__":

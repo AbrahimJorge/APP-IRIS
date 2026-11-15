@@ -3,5 +3,5 @@
      across the app and every plugin, so a plugin shipping its own colors.xml
      with the same name would collide. -->
 <resources>
-    <color name="ic_launcher_background">#ffffff</color>
+    <color name="ic_launcher_background">#EAF0FD</color>
 </resources>

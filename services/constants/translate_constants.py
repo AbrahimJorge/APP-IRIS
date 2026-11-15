@@ -1,13 +1,15 @@
 import os
 
 _base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+_storage_dir = os.environ.get("FLET_APP_STORAGE_DATA", "")
 _candidate_paths = [
+    os.path.join(_storage_dir, "config.json") if _storage_dir else "",
     os.path.join(_base_dir, "assets", "config.json"),
     os.path.join(os.getcwd(), "assets", "config.json"),
     os.path.join("assets", "config.json"),
 ]
 
-CONFIG_PATH = next((p for p in _candidate_paths if os.path.exists(p)), _candidate_paths[0])
+CONFIG_PATH = next((p for p in _candidate_paths if p and os.path.exists(p)), _candidate_paths[1])
 
 TRANSLATIONS = {
     "pt": {
@@ -22,6 +24,7 @@ TRANSLATIONS = {
         "color_white": "Branco",
         "color_gray": "Cinza",
         "color_red": "Vermelho",
+        "color_wine": "Vinho",
         "color_brown": "Marrom",
         "color_orange": "Laranja",
         "color_beige": "Bege",
@@ -38,7 +41,7 @@ TRANSLATIONS = {
         "nav_image": "Imagem",
 
         # Tela Inicial (HomeView)
-        "home_test_btn": "Teste · Em breve",
+        "home_test_btn": "Testes de Visão",
         "home_settings_btn": "Configurações",
         "home_slogan": "No ambiente ou no digital, encontre\na cor de que você precisa.",
         "home_section_title": "COMO VOCÊ QUER IDENTIFICAR?",
@@ -78,6 +81,8 @@ TRANSLATIONS = {
         # Menu Flutuante / Tela (ScreenFloatingService)
         "opt_clique_desc": "Usa o ponto exato da tela.",
         "opt_selecao_desc": "Marca uma área da tela.",
+        "opt_deactivate_title": "Desativar",
+        "opt_deactivate_desc": "Encerra o menu flutuante.",
         "waiting_click": "Aguardando clique",
         "waiting_click_desc": "Toque em um ponto da tela",
         "waiting_select": "Aguardando seleção",
@@ -85,6 +90,22 @@ TRANSLATIONS = {
         "select_area_hint": "Selecione uma área",
         "drag_hint": "Arraste na tela para listar",
         "area_colors_title": "Cores da Área",
+
+        # Permissões Android
+        "perm_camera_denied_title": "Permissão de câmera necessária",
+        "perm_camera_denied_desc": "O acesso à câmera é necessário para identificar cores ao vivo. Autorize a câmera nas configurações do Android e tente novamente.",
+        "perm_camera_retry_btn": "Solicitar permissão de câmera",
+        "perm_image_cancelled": "Seleção de imagem cancelada.",
+        "perm_image_denied": "Permissão de acesso às imagens negada. Selecione uma foto pelo seletor do sistema ou autorize o acesso.",
+        "perm_overlay_title": "Permissão de sobreposição",
+        "perm_overlay_desc": "Para exibir o botão flutuante do IRIS sobre outros aplicativos, autorize 'Sobrepor a outros apps' nas configurações do Android.",
+        "perm_overlay_denied": "A permissão de sobreposição não foi concedida. O menu flutuante externo não pôde ser ativado.",
+        "perm_screen_capture_title": "Captura de tela para leitura de cores",
+        "perm_screen_capture_desc": "O IRIS solicitará permissão do Android para capturar pixels da tela exclusivamente para identificar cores nos modos Clique e Seleção.",
+        "perm_screen_capture_denied": "A captura da tela não foi autorizada. Não é possível identificar cores de outros aplicativos sem essa permissão.",
+        "perm_btn_continue": "Continuar",
+        "perm_btn_cancel": "Cancelar",
+        "perm_btn_open_settings": "Abrir configurações",
 
         # Câmera e Imagem
         "camera_tap_hint": "Toque na câmera para identificar",
@@ -99,7 +120,6 @@ TRANSLATIONS = {
         "image_waiting_tap_sub": "Toque em um ponto da imagem",
 
         # Teste de Daltonismo / Ishihara
-        "home_test_btn": "Testes de Visão",
         "daltonism_title": "Testes de Daltonismo",
         "daltonism_breadcrumb": "IRIS / Testes",
         "daltonism_heading": "Testes de Visão de Cores",
@@ -157,6 +177,7 @@ TRANSLATIONS = {
         "color_white": "White",
         "color_gray": "Gray",
         "color_red": "Red",
+        "color_wine": "Wine",
         "color_brown": "Brown",
         "color_orange": "Orange",
         "color_beige": "Beige",
@@ -213,6 +234,8 @@ TRANSLATIONS = {
         # Floating Menu / Screen
         "opt_clique_desc": "Uses the exact screen point.",
         "opt_selecao_desc": "Marks an area of the screen.",
+        "opt_deactivate_title": "Deactivate",
+        "opt_deactivate_desc": "Turns off the floating menu.",
         "waiting_click": "Waiting for click",
         "waiting_click_desc": "Tap a point on the screen",
         "waiting_select": "Waiting for selection",
@@ -220,6 +243,22 @@ TRANSLATIONS = {
         "select_area_hint": "Select an area",
         "drag_hint": "Drag on screen to list",
         "area_colors_title": "Area Colors",
+
+        # Android Permissions
+        "perm_camera_denied_title": "Camera permission required",
+        "perm_camera_denied_desc": "Camera access is required to identify live colors. Please grant camera access in Android settings and try again.",
+        "perm_camera_retry_btn": "Request camera permission",
+        "perm_image_cancelled": "Image selection cancelled.",
+        "perm_image_denied": "Image access permission denied. Please choose a photo using the system picker or grant access.",
+        "perm_overlay_title": "Overlay permission required",
+        "perm_overlay_desc": "To display the IRIS floating button over other apps, please enable 'Display over other apps' in Android settings.",
+        "perm_overlay_denied": "Overlay permission was not granted. The external floating menu could not be started.",
+        "perm_screen_capture_title": "Screen capture for color reading",
+        "perm_screen_capture_desc": "IRIS will request Android permission to capture screen pixels solely to identify colors in Click and Selection modes.",
+        "perm_screen_capture_denied": "Screen capture was not authorized. Cannot identify colors over other apps without this permission.",
+        "perm_btn_continue": "Continue",
+        "perm_btn_cancel": "Cancel",
+        "perm_btn_open_settings": "Open settings",
 
         # Camera & Image
         "camera_tap_hint": "Tap on camera to identify",
@@ -285,16 +324,41 @@ PT_TO_EN_COLORS = {
     "Preto": "Black",
     "Branco": "White",
     "Cinza": "Gray",
+    "Cinza Claro": "Light Gray",
+    "Cinza Escuro": "Dark Gray",
     "Vermelho": "Red",
+    "Vermelho Claro": "Light Red",
+    "Vermelho Escuro": "Dark Red",
+    "Vinho": "Wine",
+    "Vinho Claro": "Light Wine",
+    "Vinho Escuro": "Dark Wine",
     "Marrom": "Brown",
+    "Marrom Claro": "Light Brown",
+    "Marrom Escuro": "Dark Brown",
     "Laranja": "Orange",
+    "Laranja Claro": "Light Orange",
+    "Laranja Escuro": "Dark Orange",
     "Bege": "Beige",
+    "Bege Claro": "Light Beige",
+    "Bege Escuro": "Dark Beige",
     "Amarelo": "Yellow",
+    "Amarelo Claro": "Light Yellow",
+    "Amarelo Escuro": "Dark Yellow",
     "Verde": "Green",
+    "Verde Claro": "Light Green",
+    "Verde Escuro": "Dark Green",
     "Ciano": "Cyan",
+    "Ciano Claro": "Light Cyan",
+    "Ciano Escuro": "Dark Cyan",
     "Azul": "Blue",
+    "Azul Claro": "Light Blue",
+    "Azul Escuro": "Dark Blue",
     "Roxo": "Purple",
+    "Roxo Claro": "Light Purple",
+    "Roxo Escuro": "Dark Purple",
     "Rosa": "Pink",
+    "Rosa Claro": "Light Pink",
+    "Rosa Escuro": "Dark Pink",
     "Desconhecido": "Unknown",
 }
 

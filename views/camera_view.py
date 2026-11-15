@@ -35,6 +35,7 @@ class CameraUIController:
         self.page = page
         self.mode = "clique"
         self.camera_facing = "back"
+        self.i18n = I18nService.get_instance()
 
         self.service = CameraService()
 
@@ -87,6 +88,10 @@ class CameraUIController:
             except Exception:
                 self.perm_handler = None
 
+    def _is_mobile_platform(self) -> bool:
+        plat = str(getattr(self.page, "platform", "") or "").lower()
+        return "android" in plat or "ios" in plat
+
     def _is_widget_mounted(self) -> bool:
         """Verifica com segurança se o widget de câmera já está associado à página."""
         if not self.camera_widget:
@@ -96,8 +101,76 @@ class CameraUIController:
         except Exception:
             return False
 
+    def _show_camera_permission_denied(self):
+        """Informa ao usuário que a permissão de câmera é necessária sem encerrar o aplicativo."""
+        title = self.i18n.t("perm_camera_denied_title", "Permissão de câmera necessária")
+        desc = self.i18n.t(
+            "perm_camera_denied_desc",
+            "O acesso à câmera é necessário para identificar cores ao vivo. Autorize a câmera nas configurações do Android e tente novamente.",
+        )
+        retry_label = self.i18n.t("perm_camera_retry_btn", "Solicitar permissão de câmera")
+
+        if self.camera_widget:
+            self.camera_widget.visible = False
+        if self.camera_placeholder_icon:
+            self.camera_placeholder_icon.visible = True
+            self.camera_placeholder_icon.padding = ft.Padding.symmetric(horizontal=24)
+            self.camera_placeholder_icon.content = ft.Column(
+                alignment=ft.MainAxisAlignment.CENTER,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                spacing=10,
+                controls=[
+                    ft.Icon(ft.Icons.NO_PHOTOGRAPHY_OUTLINED, color="#F87171", size=42),
+                    ft.Text(
+                        title,
+                        size=14,
+                        color="#FFFFFF",
+                        weight=ft.FontWeight.BOLD,
+                        text_align=ft.TextAlign.CENTER,
+                    ),
+                    ft.Text(
+                        desc,
+                        size=11.5,
+                        color="#94A3B8",
+                        text_align=ft.TextAlign.CENTER,
+                    ),
+                    ft.FilledButton(
+                        retry_label,
+                        bgcolor=COLOR_PRIMARY,
+                        color="#FFFFFF",
+                        on_click=lambda _: self._retry_camera_permission(),
+                    ),
+                ],
+            )
+        try:
+            snack = ft.SnackBar(
+                content=ft.Text(desc, color="#FFFFFF", size=12.5),
+                bgcolor="#1E293B",
+                duration=4000,
+            )
+            self.page.overlay.append(snack)
+            snack.open = True
+            self.page.update()
+        except Exception:
+            pass
+
+    def _retry_camera_permission(self):
+        if self.perm_handler and hasattr(self.page, "run_task"):
+            async def _recheck():
+                try:
+                    status = await self.perm_handler.request(fph.Permission.CAMERA)
+                    if status != fph.PermissionStatus.GRANTED:
+                        await self.perm_handler.open_app_settings()
+                        return
+                except Exception:
+                    pass
+                self.start_camera()
+            self.page.run_task(_recheck)
+        else:
+            self.start_camera()
+
     def start_camera(self):
-        """Inicia a câmera mobile (fc.Camera) imediatamente após a montagem da view."""
+        """Inicia a câmera mobile (fc.Camera) imediatamente após a montagem da view, verificando a permissão CAMERA."""
         if HAS_FLET_CAMERA and self.camera_widget:
             async def _init_mobile():
                 # 1. Aguarda a montagem da view na árvore da página (até 1.5s em passos de 40ms)
@@ -106,10 +179,15 @@ class CameraUIController:
                         break
                     await asyncio.sleep(0.04)
 
-                # 2. Requisita permissão nativa da câmera no Android
+                # 2. Verifica se a permissão CAMERA já foi concedida; solicita somente se necessário (Objetivo 3.1)
                 if self.perm_handler:
                     try:
-                        await self.perm_handler.request(fph.Permission.CAMERA)
+                        status = await self.perm_handler.get_status(fph.Permission.CAMERA)
+                        if status != fph.PermissionStatus.GRANTED:
+                            status = await self.perm_handler.request(fph.Permission.CAMERA)
+                        if status != fph.PermissionStatus.GRANTED and self._is_mobile_platform():
+                            self._show_camera_permission_denied()
+                            return
                     except Exception as pe:
                         print(f"Aviso permissão da câmera: {pe}")
 
@@ -154,6 +232,9 @@ class CameraUIController:
                 except Exception as e:
                     print(f"fc.Camera não pôde ser iniciado diretamente: {e}")
                     self.is_flet_cam_active = False
+                    if self._is_mobile_platform() and ("permission" in str(e).lower() or "denied" in str(e).lower()):
+                        self._show_camera_permission_denied()
+                        return
 
                 # Fallback para stream OpenCV em ambiente Desktop
                 self.start_desktop_camera()

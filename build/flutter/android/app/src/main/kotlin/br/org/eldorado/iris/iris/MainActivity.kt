@@ -8,96 +8,105 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.util.Log
-import io.flutter.embedding.android.FlutterFragmentActivity
+import io.flutter.embedding.android.FlutterActivity
 
-/**
- * Activity principal do IRIS no Android.
- * Inicializa o servidor IPC local do menu flutuante e gerencia as solicitações
- * nativas de permissão de sobreposição (SYSTEM_ALERT_WINDOW) e captura de tela (MediaProjection).
- */
-class MainActivity : FlutterFragmentActivity() {
+class MainActivity : FlutterActivity() {
 
     companion object {
-        private const val TAG = "IrisMainActivity"
-        const val REQUEST_MEDIA_PROJECTION = 1010
-        const val REQUEST_OVERLAY_PERMISSION = 1011
-
+        const val REQ_CODE_OVERLAY = 4811
+        const val REQ_CODE_MEDIA_PROJECTION = 4812
         var instance: MainActivity? = null
     }
+
+    private var pendingProjectionCallback: ((Boolean) -> Unit)? = null
+    private var waitingOverlayPermission: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         instance = this
-        // Inicia o servidor local de controle entre Python e o serviço nativo de sobreposição
-        IrisOverlayServer.startServer(this.applicationContext)
+        // Inicia o servidor local de integração com o código Python (localhost:18274)
+        IrisOverlayServer.start(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        instance = this
+        IrisOverlayServer.updateActivity(this)
+        if (waitingOverlayPermission) {
+            waitingOverlayPermission = false
+            val granted = canDrawOverlays()
+            IrisOverlayServer.notifyOverlayPermissionResult(granted)
+        }
     }
 
     override fun onDestroy() {
         if (instance === this) {
             instance = null
         }
+        // Mantém o servidor TCP ativo se o serviço flutuante estiver em execução em segundo plano
+        if (!FloatingOverlayService.isServiceRunning) {
+            IrisOverlayServer.stop()
+        }
         super.onDestroy()
     }
 
-    /**
-     * Abre a tela oficial do Android para o usuário conceder permissão de "Aparecer sobre outros aplicativos".
-     */
-    fun requestOverlayPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            if (!Settings.canDrawOverlays(this)) {
-                try {
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                    startActivityForResult(intent, REQUEST_OVERLAY_PERMISSION)
-                } catch (e: Exception) {
-                    try {
-                        val genericIntent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
-                        startActivityForResult(genericIntent, REQUEST_OVERLAY_PERMISSION)
-                    } catch (ex: Exception) {
-                        Log.e(TAG, "Não foi possível abrir configurações de overlay: ${ex.message}")
-                    }
-                }
-            }
+    fun canDrawOverlays(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Settings.canDrawOverlays(this)
+        } else {
+            true
         }
     }
 
-    /**
-     * Requisita o diálogo oficial do sistema operacional para captura de tela (MediaProjection).
-     */
-    fun requestMediaProjection() {
+    fun requestOverlayPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            waitingOverlayPermission = true
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                startActivityForResult(intent, REQ_CODE_OVERLAY)
+            } catch (e: Exception) {
+                waitingOverlayPermission = false
+                IrisOverlayServer.notifyOverlayPermissionResult(false)
+            }
+        } else {
+            IrisOverlayServer.notifyOverlayPermissionResult(true)
+        }
+    }
+
+    fun requestScreenProjection(callback: ((Boolean) -> Unit)? = null) {
+        pendingProjectionCallback = callback
         try {
-            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            startActivityForResult(mpm.createScreenCaptureIntent(), REQUEST_MEDIA_PROJECTION)
+            val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            startActivityForResult(mgr.createScreenCaptureIntent(), REQ_CODE_MEDIA_PROJECTION)
         } catch (e: Exception) {
-            Log.e(TAG, "Erro solicitando MediaProjection: ${e.message}")
+            pendingProjectionCallback?.invoke(false)
+            pendingProjectionCallback = null
+            IrisOverlayServer.notifyMediaProjectionResult(false)
         }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        when (requestCode) {
-            REQUEST_MEDIA_PROJECTION -> {
-                if (resultCode == Activity.RESULT_OK && data != null) {
-                    Log.i(TAG, "Permissão MediaProjection concedida pelo usuário.")
-                    FloatingOverlayService.setMediaProjectionData(resultCode, data)
-                } else {
-                    Log.w(TAG, "Permissão MediaProjection recusada ou cancelada.")
-                    IrisOverlayServer.notifyCaptureDenied()
-                }
+
+        if (requestCode == REQ_CODE_OVERLAY) {
+            waitingOverlayPermission = false
+            val granted = canDrawOverlays()
+            IrisOverlayServer.notifyOverlayPermissionResult(granted)
+        } else if (requestCode == REQ_CODE_MEDIA_PROJECTION) {
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                FloatingOverlayService.storeMediaProjectionConsent(resultCode, data)
+                FloatingOverlayService.initMediaProjection(this, resultCode, data)
+                pendingProjectionCallback?.invoke(true)
+                IrisOverlayServer.notifyMediaProjectionResult(true)
+            } else {
+                pendingProjectionCallback?.invoke(false)
+                IrisOverlayServer.notifyMediaProjectionResult(false)
+                IrisOverlayServer.notifyCaptureDenied()
             }
-            REQUEST_OVERLAY_PERMISSION -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    if (Settings.canDrawOverlays(this)) {
-                        Log.i(TAG, "Permissão de sobreposição concedida! Iniciando overlay.")
-                        FloatingOverlayService.startOverlay(this)
-                    } else {
-                        Log.w(TAG, "Permissão de sobreposição não foi concedida.")
-                    }
-                }
-            }
+            pendingProjectionCallback = null
         }
     }
 }

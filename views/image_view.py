@@ -15,6 +15,14 @@ except (ImportError, Exception):
     filedialog = None
     HAS_TKINTER = False
 
+try:
+    import flet_permission_handler as fph
+    HAS_PERM_HANDLER = True
+except (ImportError, Exception):
+    fph = None
+    HAS_PERM_HANDLER = False
+
+
 class ImageUIController:
     """
     Controlador da tela de Análise por Imagem integrado ao ImageService (OpenCV + KDTree).
@@ -23,10 +31,10 @@ class ImageUIController:
 
     def __init__(self, page: ft.Page):
         self.page = page
-        self.mode = "clique"  
+        self.mode = "clique"
         self.service = ImageService()
+        self.i18n = I18nService.get_instance()
 
-        
         self.has_image_loaded = False
         self.has_selected_color = False
         self.has_selected_area = False
@@ -34,27 +42,22 @@ class ImageUIController:
         self.display_w = 360
         self.display_h = 380
 
-        
         self.target_x = 0.0
         self.target_y = 0.0
         self.drag_start = None
         self.drag_cur = None
 
-        
         self._last_drag_time = 0.0
         self._last_drag_pos = None
         self._is_drag_updating = False
         self._reticle_timer = None
 
-        
         self.point_color_name = ""
         self.point_color_detail = ""
         self.point_color_hex = ""
 
-        
         self.area_colors = []
 
-        
         self.tab_clique = None
         self.tab_selecao = None
         self.upload_prompt = None
@@ -69,14 +72,68 @@ class ImageUIController:
         self.result_container = None
         self.btn_select_other = None
 
-        
-        # Inicializa o FilePicker para ambiente mobile (Android/iOS)
+        # Inicializa o FilePicker para ambiente mobile (Android Photo Picker / iOS)
         self.file_picker = ft.FilePicker()
         if hasattr(page, "services") and self.file_picker not in page.services:
             page.services.append(self.file_picker)
 
+        self.perm_handler = None
+        if HAS_PERM_HANDLER:
+            try:
+                self.perm_handler = fph.PermissionHandler()
+                if hasattr(page, "services") and self.perm_handler not in page.services:
+                    page.services.append(self.perm_handler)
+            except Exception:
+                self.perm_handler = None
+
+    def _show_message(self, text: str):
+        if not self.page or not text:
+            return
+        try:
+            snack = ft.SnackBar(
+                content=ft.Text(text, color="#FFFFFF", size=12.5),
+                bgcolor="#1E293B",
+                duration=3000,
+            )
+            self.page.overlay.append(snack)
+            snack.open = True
+            self.page.update()
+        except Exception:
+            pass
+
+    async def _request_media_permission_fallback(self) -> bool:
+        """
+        Solicita permissão de mídia (READ_MEDIA_IMAGES / acesso parcial a fotos)
+        apenas quando o seletor de arquivos de fallback exigir autorização explícita.
+        """
+        if not self.perm_handler:
+            return False
+        try:
+            status = await self.perm_handler.get_status(fph.Permission.PHOTOS)
+            accepted_statuses = {fph.PermissionStatus.GRANTED}
+            if hasattr(fph.PermissionStatus, "LIMITED"):
+                accepted_statuses.add(fph.PermissionStatus.LIMITED)
+            if status in accepted_statuses:
+                return True
+
+            req = await self.perm_handler.request(fph.Permission.PHOTOS)
+            if req in accepted_statuses:
+                return True
+
+            # Fallback apenas para versões antigas do Android (API <= 32)
+            req_storage = await self.perm_handler.request(fph.Permission.STORAGE)
+            return req_storage in accepted_statuses
+        except Exception as e:
+            print(f"Aviso ao solicitar permissão de fotos em fallback: {e}")
+            return False
+
     def pick_image(self):
-        """Abre o seletor nativo de fotos: Tkinter no desktop (se disponível) ou FilePicker no celular."""
+        """
+        Abre o seletor nativo de fotos (Objetivo 3.2):
+        - No desktop (Windows/Linux/Mac): Tkinter filedialog.
+        - No Android/iOS: Prioriza o Android Photo Picker nativo via FilePicker sem solicitar
+          permissão ampla desnecessária; solicita READ_MEDIA_IMAGES apenas se o mecanismo exigir.
+        """
         if HAS_TKINTER:
             def _open_desktop():
                 try:
@@ -101,8 +158,9 @@ class ImageUIController:
             threading.Thread(target=_open_desktop, daemon=True).start()
             return
 
-        # No celular (Android/iOS), usa o serviço do FilePicker de forma assíncrona
+        # No celular (Android/iOS), usa o Android Photo Picker nativo via FilePicker
         async def _open_mobile():
+            files = None
             try:
                 files = await self.file_picker.pick_files(
                     dialog_title="Selecione uma Imagem",
@@ -110,15 +168,58 @@ class ImageUIController:
                     allow_multiple=False,
                     with_data=True,
                 )
-                if files and len(files) > 0:
-                    selected_file = files[0]
-                    file_path = getattr(selected_file, "path", None)
-                    file_bytes = getattr(selected_file, "bytes", None)
-                    res = self.service.load_image(file_path=file_path, image_bytes=file_bytes)
-                    if res:
-                        self.apply_loaded_image(res)
             except Exception as e:
-                print(f"Erro ao selecionar imagem via FilePicker no celular: {e}")
+                err_str = str(e).lower()
+                if "permission" in err_str or "denied" in err_str or "security" in err_str:
+                    granted = await self._request_media_permission_fallback()
+                    if granted:
+                        try:
+                            files = await self.file_picker.pick_files(
+                                dialog_title="Selecione uma Imagem",
+                                file_type=ft.FilePickerFileType.IMAGE,
+                                allow_multiple=False,
+                                with_data=True,
+                            )
+                        except Exception as e2:
+                            print(f"Erro após autorizar mídia: {e2}")
+                    else:
+                        self._show_message(
+                            self.i18n.t(
+                                "perm_image_denied",
+                                "Permissão de acesso às imagens negada. Selecione uma foto pelo seletor do sistema ou autorize o acesso.",
+                            )
+                        )
+                        return
+                else:
+                    print(f"Erro ao selecionar imagem via FilePicker no celular: {e}")
+                    return
+
+            if not files or len(files) == 0:
+                if not self.has_image_loaded:
+                    self._show_message(self.i18n.t("perm_image_cancelled", "Seleção de imagem cancelada."))
+                return
+
+            selected_file = files[0]
+            file_path = getattr(selected_file, "path", None)
+            file_bytes = getattr(selected_file, "bytes", None)
+            res = self.service.load_image(file_path=file_path, image_bytes=file_bytes)
+
+            # Caso o caminho físico exija permissão de leitura em versões antigas do Android sem bytes em memória
+            if res is None and file_path and not file_bytes:
+                granted = await self._request_media_permission_fallback()
+                if granted:
+                    res = self.service.load_image(file_path=file_path)
+                else:
+                    self._show_message(
+                        self.i18n.t(
+                            "perm_image_denied",
+                            "Permissão de acesso às imagens negada. Selecione uma foto pelo seletor do sistema ou autorize o acesso.",
+                        )
+                    )
+                    return
+
+            if res:
+                self.apply_loaded_image(res)
 
         if hasattr(self.page, "run_task"):
             self.page.run_task(_open_mobile)
@@ -146,7 +247,6 @@ class ImageUIController:
         self.display_w = res["display_width"]
         self.display_h = res["display_height"]
 
-        
         if self.image_control:
             self.image_control.src = res["data_uri"]
             self.image_control.width = self.display_w
@@ -429,7 +529,6 @@ class ImageUIController:
             return
 
         if not self.has_image_loaded:
-            
             self.result_container.content = ft.Row(
                 spacing=14,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -477,7 +576,6 @@ class ImageUIController:
 
         if self.mode == "clique":
             if not self.has_selected_color:
-                
                 self.result_container.content = ft.Row(
                     spacing=14,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -522,7 +620,6 @@ class ImageUIController:
                     ],
                 )
             else:
-                
                 self.result_container.content = ft.Row(
                     spacing=14,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -561,7 +658,6 @@ class ImageUIController:
                     ],
                 )
         else:
-            
             if not self.has_selected_area or not self.area_colors:
                 self.result_container.content = ft.Row(
                     spacing=14,
@@ -683,11 +779,9 @@ def ImageView(page: ft.Page) -> ft.View:
     ctrl = ImageUIController(page)
 
     def navigate_away(route: str):
-        
         ctrl.clear_image()
         page.navigate(route)
 
-    
     header = ft.Row(
         spacing=14,
         vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -719,7 +813,6 @@ def ImageView(page: ft.Page) -> ft.View:
         ],
     )
 
-    
     title_section = ft.Column(
         spacing=4,
         controls=[
@@ -737,7 +830,6 @@ def ImageView(page: ft.Page) -> ft.View:
         ],
     )
 
-    
     ctrl.tab_clique = ft.Container(
         expand=True,
         padding=ft.Padding.symmetric(vertical=9),
@@ -778,7 +870,6 @@ def ImageView(page: ft.Page) -> ft.View:
         ),
     )
 
-    
     ctrl.upload_prompt = ft.GestureDetector(
         mouse_cursor=ft.MouseCursor.CLICK,
         on_tap=lambda _: ctrl.pick_image(),
@@ -826,7 +917,6 @@ def ImageView(page: ft.Page) -> ft.View:
         visible=False,
     )
 
-    
     ctrl.badge_text = ft.Text(
         "TOQUE EM UM PONTO",
         size=10,
@@ -851,7 +941,6 @@ def ImageView(page: ft.Page) -> ft.View:
         ),
     )
 
-    
     ctrl.target_ring = ft.Container(
         width=32,
         height=32,
@@ -866,7 +955,6 @@ def ImageView(page: ft.Page) -> ft.View:
         visible=False,
     )
 
-    
     ctrl.selection_box = ft.Container(
         border_radius=8,
         border=ft.Border.all(2.0, "#FFFFFF"),
@@ -874,7 +962,6 @@ def ImageView(page: ft.Page) -> ft.View:
         visible=False,
     )
 
-    
     ctrl.instruction_text = ft.Text(
         "Toque no ponto para identificar a cor",
         size=11.5,
@@ -893,7 +980,6 @@ def ImageView(page: ft.Page) -> ft.View:
         ),
     )
 
-    
     def _get_coords(e):
         pos = getattr(e, "local_position", None)
         if pos is not None and hasattr(pos, "x") and hasattr(pos, "y"):
@@ -977,7 +1063,6 @@ def ImageView(page: ft.Page) -> ft.View:
         ),
     )
 
-    
     ctrl.result_container = ft.Container(
         bgcolor=COLOR_CARD_BG,
         border=ft.Border.all(1.2, COLOR_CARD_BORDER),
@@ -998,7 +1083,6 @@ def ImageView(page: ft.Page) -> ft.View:
         color=COLOR_TEXT_MUTED,
     )
 
-    
     ctrl.btn_select_other = ft.GestureDetector(
         mouse_cursor=ft.MouseCursor.CLICK,
         on_tap=lambda _: ctrl.pick_image(),
@@ -1029,7 +1113,6 @@ def ImageView(page: ft.Page) -> ft.View:
         ),
     )
 
-    
     bottom_nav = build_bottom_nav(page, active_tab="image")
 
     body_content = ft.Container(
