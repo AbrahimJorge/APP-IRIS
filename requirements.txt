@@ -3,9 +3,9 @@ flet-desktop==1.0.4
 flet-camera==1.0.4
 flet-permission-handler==1.0.4
 opencv-python==5.0.0.93
-numpy==2.5.3
+numpy==2.4.6
 pillow==12.3.0
-pandas==3.0.5
-scipy==1.18.1
+pandas==3.0.3
+scipy==1.18.0
 mss==10.2.0
 pynput==1.8.2

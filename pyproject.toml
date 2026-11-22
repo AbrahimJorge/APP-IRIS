@@ -2,15 +2,15 @@
 name = "iris"
 version = "1.0.0"
 description = "IRIS - Intelligent Recognition & Identification System"
-dependencies = [
+dependencies =  [
     "flet==1.0.4",
     "flet-camera==1.0.4",
     "flet-permission-handler==1.0.4",
     "opencv-python==5.0.0.93",
-    "numpy==2.5.3",
+    "numpy==2.4.6",
     "pillow==12.3.0",
-    "pandas==3.0.5",
-    "scipy==1.18.1"
+    "pandas==3.0.3",
+    "scipy==1.18.0",
 ]
 
 [tool.flet]
@@ -31,6 +31,10 @@ exclude = [
 
 [tool.flet.template]
 url = "flutter_template/build"
+
+[tool.flet.flutter.pubspec.dependency_overrides]
+path_provider_android = "2.2.23"
+shared_preferences_android = "2.4.28"
 
 [tool.flet.splash]
 color = "#F5F7FA"

@@ -1,5 +1,6 @@
 import asyncio
 import ctypes
+import os
 import flet as ft
 
 from theme import COLOR_BG
@@ -66,6 +67,12 @@ def main(page: ft.Page):
             page.navigate(top_view.route)
 
     def on_app_close(e=None):
+        # No Android, minimizar o aplicativo não deve encerrar a bolha flutuante nativa.
+        if os.environ.get("FLET_PLATFORM", "").lower() == "android":
+            return
+        plat = getattr(page, "platform", None)
+        if "android" in getattr(plat, "value", str(plat or "")).lower():
+            return
         try:
             from services.screen_service import ScreenFloatingService
             ScreenFloatingService.get_instance().shutdown()
@@ -74,7 +81,6 @@ def main(page: ft.Page):
 
     page.on_route_change = route_change
     page.on_view_pop = view_pop
-    page.on_disconnect = on_app_close
     page.on_close = on_app_close
 
     def on_language_changed(lang):
