@@ -82,6 +82,22 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    fun startOverlayService() {
+        if (!canDrawOverlays()) return
+        try {
+            val serviceIntent = Intent(this, FloatingOverlayService::class.java).apply {
+                action = FloatingOverlayService.ACTION_START
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(serviceIntent)
+            } else {
+                startService(serviceIntent)
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
     fun requestOverlayPermission(callback: ((Boolean) -> Unit)? = null) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
             pendingOverlayCallback = callback
@@ -131,7 +147,11 @@ class MainActivity : FlutterActivity() {
             IrisOverlayServer.notifyOverlayPermissionResult(granted)
         } else if (requestCode == REQ_CODE_MEDIA_PROJECTION) {
             if (resultCode == Activity.RESULT_OK && data != null) {
+                // Armazena o token de consentimento e inicia imediatamente o serviço da bolha flutuante
                 FloatingOverlayService.storeMediaProjectionConsent(resultCode, data)
+                if (canDrawOverlays()) {
+                    startOverlayService()
+                }
                 if (FloatingOverlayService.isServiceRunning) {
                     FloatingOverlayService.instance?.ensureMediaProjectionActive()
                 }

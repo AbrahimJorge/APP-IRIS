@@ -559,7 +559,7 @@ def DaltonismTestView(page: ft.Page) -> ft.View:
                             i18n.t("ishihara_desc"),
                             size=12.5,
                             color=COLOR_TEXT_MUTED,
-                            height=1.35,
+                            style=ft.TextStyle(height=1.35),
                         ),
                         build_primary_btn(
                             text=i18n.t("ishihara_start_btn"),
@@ -606,7 +606,7 @@ def DaltonismTestView(page: ft.Page) -> ft.View:
                             i18n.t("test_future_d15_desc"),
                             size=12,
                             color=COLOR_TEXT_MUTED,
-                            height=1.3,
+                            style=ft.TextStyle(height=1.3),
                         ),
                     ],
                 ),
@@ -648,7 +648,7 @@ def DaltonismTestView(page: ft.Page) -> ft.View:
                             i18n.t("test_future_tritan_desc"),
                             size=12,
                             color=COLOR_TEXT_MUTED,
-                            height=1.3,
+                            style=ft.TextStyle(height=1.3),
                         ),
                     ],
                 ),
@@ -911,7 +911,7 @@ def DaltonismTestView(page: ft.Page) -> ft.View:
                             size=13,
                             color=COLOR_TEXT_MUTED,
                             text_align=ft.TextAlign.CENTER,
-                            height=1.4,
+                            style=ft.TextStyle(height=1.4),
                         ),
                     ],
                 ),
@@ -999,7 +999,7 @@ def DaltonismTestView(page: ft.Page) -> ft.View:
                             i18n.t("ishihara_medical_disclaimer"),
                             size=11.5,
                             color="#92400E",
-                            height=1.35,
+                            style=ft.TextStyle(height=1.35),
                             expand=True,
                         ),
                     ],
@@ -1053,21 +1053,18 @@ def DaltonismTestView(page: ft.Page) -> ft.View:
     is_mobile = "android" in plat or "ios" in plat
     top_pad = 24 if is_mobile else 16
 
+    body_content = ft.Container(
+        width=min(420, getattr(page, "width", 400) or 400),
+        padding=ft.Padding.only(left=16, right=16, top=top_pad, bottom=28),
+        content=main_column,
+    )
+
     return ft.View(
         route="/daltonism_test",
         bgcolor=COLOR_BG,
         padding=0,
         scroll=ft.ScrollMode.AUTO,
         horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-        controls=[
-            ft.SafeArea(
-                top=True,
-                bottom=False,
-                content=ft.Container(
-                    width=min(420, getattr(page, "width", 400) or 400),
-                    padding=ft.Padding.only(left=16, right=16, top=top_pad, bottom=28),
-                    content=main_column,
-                ),
-            )
-        ],
+        vertical_alignment=ft.MainAxisAlignment.START,
+        controls=[body_content],
     )

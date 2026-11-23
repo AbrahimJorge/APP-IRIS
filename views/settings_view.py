@@ -144,7 +144,7 @@ def SettingsView(page: ft.Page) -> ft.View:
                     i18n.t("settings_section_desc"),
                     size=12.5,
                     color=COLOR_TEXT_MUTED,
-                    height=1.35,
+                    style=ft.TextStyle(height=1.35),
                 ),
             ],
         )
@@ -222,13 +222,13 @@ def SettingsView(page: ft.Page) -> ft.View:
                         i18n.t("settings_about_p1"),
                         size=12.5,
                         color=COLOR_TEXT_MUTED,
-                        height=1.4,
+                        style=ft.TextStyle(height=1.4),
                     ),
                     ft.Text(
                         i18n.t("settings_about_p2"),
                         size=12.5,
                         color=COLOR_TEXT_MUTED,
-                        height=1.4,
+                        style=ft.TextStyle(height=1.4),
                     ),
                 ],
             ),
@@ -247,21 +247,18 @@ def SettingsView(page: ft.Page) -> ft.View:
 
     build_layout()
 
+    body_content = ft.Container(
+        width=min(420, getattr(page, "width", 400) or 400),
+        padding=ft.Padding.only(left=20, right=20, top=top_pad, bottom=24),
+        content=main_column,
+    )
+
     return ft.View(
         route="/settings",
         bgcolor=COLOR_BG,
         padding=0,
         scroll=ft.ScrollMode.AUTO,
         horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-        controls=[
-            ft.SafeArea(
-                top=True,
-                bottom=False,
-                content=ft.Container(
-                    width=min(420, getattr(page, "width", 400) or 400),
-                    padding=ft.Padding.only(left=20, right=20, top=top_pad, bottom=24),
-                    content=main_column,
-                ),
-            )
-        ],
+        vertical_alignment=ft.MainAxisAlignment.START,
+        controls=[body_content],
     )

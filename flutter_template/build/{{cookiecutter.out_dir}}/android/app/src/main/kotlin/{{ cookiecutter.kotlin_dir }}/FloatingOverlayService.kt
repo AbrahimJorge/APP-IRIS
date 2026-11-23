@@ -175,7 +175,18 @@ class FloatingOverlayService : Service() {
             return
         }
 
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val defaultDisplay = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+        val wmContext = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && defaultDisplay != null) {
+            try {
+                createDisplayContext(defaultDisplay)
+            } catch (_: Exception) {
+                this
+            }
+        } else {
+            this
+        }
+        windowManager = wmContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         mediaProjectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         updateScreenMetrics()
 
@@ -187,16 +198,12 @@ class FloatingOverlayService : Service() {
             Log.e(TAG, "Erro ao promover serviço para foreground: ${e.message}", e)
         }
 
-        try {
-            setupTouchInterceptor()
-            setupFloatingPill()
-            setupFloatingMenu()
-            setupFloatingBubble()
-            pendingTranslations?.let { applyTranslations(it) }
-        } catch (e: Exception) {
-            Log.e(TAG, "Erro ao criar views no WindowManager: ${e.message}", e)
-            stopSelf()
-        }
+        try { setupTouchInterceptor() } catch (e: Exception) { Log.e(TAG, "Erro setupTouchInterceptor: ${e.message}", e) }
+        try { setupFloatingPill() } catch (e: Exception) { Log.e(TAG, "Erro setupFloatingPill: ${e.message}", e) }
+        try { setupFloatingMenu() } catch (e: Exception) { Log.e(TAG, "Erro setupFloatingMenu: ${e.message}", e) }
+        try { setupFloatingBubble() } catch (e: Exception) { Log.e(TAG, "Erro setupFloatingBubble: ${e.message}", e) }
+        try { pendingTranslations?.let { applyTranslations(it) } } catch (_: Exception) {}
+        ensureMediaProjectionActive()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -207,6 +214,9 @@ class FloatingOverlayService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
             stopSelf()
             return START_NOT_STICKY
+        }
+        if (bubbleView == null) {
+            try { setupFloatingBubble() } catch (e: Exception) { Log.e(TAG, "Erro ao recriar bolha: ${e.message}", e) }
         }
         ensureMediaProjectionActive()
         return START_STICKY
@@ -275,27 +285,42 @@ class FloatingOverlayService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val type = if (withMediaProjection) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             else ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            startForeground(NOTIFICATION_ID, notification, type)
+            try {
+                startForeground(NOTIFICATION_ID, notification, type)
+            } catch (e: Exception) {
+                Log.w(TAG, "Fallback startForeground SPECIAL_USE: ${e.message}")
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && withMediaProjection) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            try {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            } catch (_: Exception) {
+                startForeground(NOTIFICATION_ID, notification)
+            }
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
     }
 
     private fun updateScreenMetrics() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = windowManager.currentWindowMetrics.bounds
-            screenWidth = bounds.width()
-            screenHeight = bounds.height()
-            screenDensity = resources.configuration.densityDpi
-        } else {
-            val metrics = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            windowManager.defaultDisplay.getRealMetrics(metrics)
-            screenDensity = metrics.densityDpi
-            screenWidth = metrics.widthPixels
-            screenHeight = metrics.heightPixels
+        try {
+            val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+            val display = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+            if (display != null) {
+                val metrics = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                display.getRealMetrics(metrics)
+                screenWidth = metrics.widthPixels
+                screenHeight = metrics.heightPixels
+                screenDensity = metrics.densityDpi
+            }
+        } catch (_: Exception) {}
+
+        if (screenWidth <= 0 || screenHeight <= 0 || screenDensity <= 0) {
+            val resMetrics = resources.displayMetrics
+            if (screenWidth <= 0) screenWidth = resMetrics.widthPixels
+            if (screenHeight <= 0) screenHeight = resMetrics.heightPixels
+            if (screenDensity <= 0) screenDensity = resMetrics.densityDpi
         }
         if (screenWidth <= 0) screenWidth = 1080
         if (screenHeight <= 0) screenHeight = 2400
@@ -487,7 +512,7 @@ class FloatingOverlayService : Service() {
     private fun openMenu() {
         isMenuOpen = true
         refreshMenuHighlightState()
-        touchInterceptorView?.visibility = View.GONE
+        setTouchInterceptorActive(false)
         updateDependentViewPositions()
         optionsView?.visibility = View.VISIBLE
         ensureControlsOnTop()
@@ -497,7 +522,7 @@ class FloatingOverlayService : Service() {
         isMenuOpen = false
         optionsView?.visibility = View.GONE
         if (currentMode == "clique" || currentMode == "selecao") {
-            touchInterceptorView?.visibility = View.VISIBLE
+            setTouchInterceptorActive(true)
             ensureControlsOnTop()
         }
     }
@@ -641,12 +666,27 @@ class FloatingOverlayService : Service() {
             WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
             overlayLayoutType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.TOP or Gravity.START }
 
         windowManager.addView(touchInterceptorView, touchInterceptorParams)
+    }
+
+    private fun setTouchInterceptorActive(active: Boolean) {
+        val params = touchInterceptorParams ?: return
+        val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        params.flags = if (active) {
+            baseFlags
+        } else {
+            baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        touchInterceptorView?.visibility = if (active) View.VISIBLE else View.GONE
+        safeUpdateViewLayout(touchInterceptorView, params)
     }
 
     private fun handleCliqueTouch(action: Int, localX: Float, localY: Float, screenX: Float, screenY: Float): Boolean {
@@ -742,7 +782,7 @@ class FloatingOverlayService : Service() {
         refreshMenuHighlightState()
         selectionCanvasView?.visibility = View.GONE
         reticleView?.visibility = View.GONE
-        touchInterceptorView?.visibility = View.VISIBLE
+        setTouchInterceptorActive(true)
         ensureControlsOnTop()
         showPillInstruction(txtTouchScreen, "#38BDF8")
     }
@@ -758,7 +798,7 @@ class FloatingOverlayService : Service() {
         refreshMenuHighlightState()
         reticleView?.visibility = View.GONE
         selectionCanvasView?.visibility = View.GONE
-        touchInterceptorView?.visibility = View.VISIBLE
+        setTouchInterceptorActive(true)
         ensureControlsOnTop()
         showPillInstruction(txtDragArea, "#A855F7")
     }
@@ -770,7 +810,7 @@ class FloatingOverlayService : Service() {
         releaseLockedCleanFrame()
         reticleView?.visibility = View.GONE
         selectionCanvasView?.visibility = View.GONE
-        touchInterceptorView?.visibility = View.GONE
+        setTouchInterceptorActive(false)
         pillView?.visibility = View.GONE
         refreshMenuHighlightState()
     }

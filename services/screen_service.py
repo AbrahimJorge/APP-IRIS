@@ -879,13 +879,13 @@ class AndroidOverlayBridge:
         buf = ""
         while self.running:
             if not self.is_connected or not self.sock:
-                if not self.service.is_running:
+                if not self.running:
                     break
-                time.sleep(0.8)
+                time.sleep(0.5)
                 try:
                     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                     s.settimeout(1.2)
-                    s.connect(("127.0.0.1", 18274))
+                    s.connect(("127.0.0.1", self.port))
                     s.settimeout(None)
                     with self._lock:
                         self.sock = s
@@ -926,7 +926,7 @@ class AndroidOverlayBridge:
                     except Exception:
                         pass
                     self.sock = None
-                if not self.service.is_running:
+                if not self.running:
                     break
                 time.sleep(0.5)
 
@@ -948,6 +948,13 @@ class AndroidOverlayBridge:
 
         if evt_type == "media_projection_result":
             self.media_projection_granted = bool(event.get("granted", False))
+            if self.media_projection_granted:
+                self.service.is_running = True
+                if self.service.on_status_change:
+                    try:
+                        self.service.on_status_change(True)
+                    except Exception:
+                        pass
             self._capture_req_event.set()
             self._perm_event.set()
             if not self.media_projection_granted:
@@ -1127,7 +1134,7 @@ class ScreenFloatingService:
             return []
 
         if len(arr) > 2500:
-            idx = np.random.choice(len(arr), 2500, replace=False)
+            idx = np.linspace(0, len(arr) - 1, 2500, dtype=int)
             arr = arr[idx]
 
         distances, indices = self.dataset.query(arr)

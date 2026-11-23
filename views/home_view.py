@@ -17,9 +17,10 @@ from services.i18n_service import I18nService
 
 def build_top_button(icon: str, label: str, on_click):
     """Cria o botão de cabeçalho (Teste / Configurações)."""
-    return ft.GestureDetector(
-        mouse_cursor=ft.MouseCursor.CLICK,
-        on_tap=on_click,
+    return ft.Container(
+        on_click=on_click,
+        border_radius=14,
+        padding=ft.Padding.symmetric(horizontal=4, vertical=2),
         content=ft.Column(
             spacing=5,
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
@@ -32,6 +33,7 @@ def build_top_button(icon: str, label: str, on_click):
                     bgcolor=COLOR_CARD_BG,
                     alignment=ft.Alignment.CENTER,
                     ink=True,
+                    on_click=on_click,
                     content=ft.Icon(icon, color=COLOR_TEXT_PRIMARY, size=22),
                 ),
                 ft.Text(
