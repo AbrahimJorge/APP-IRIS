@@ -37,8 +37,18 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         instance = this
-        // Inicia o servidor local de integração com o código Python (127.0.0.1:18274)
         IrisOverlayServer.start(this)
+        if (intent?.getBooleanExtra("REQUEST_MEDIA_PROJECTION", false) == true) {
+            requestScreenProjection()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra("REQUEST_MEDIA_PROJECTION", false)) {
+            requestScreenProjection()
+        }
     }
 
     override fun onResume() {
@@ -58,7 +68,6 @@ class MainActivity : FlutterActivity() {
         if (instance === this) {
             instance = null
         }
-        // Mantém o servidor TCP ativo se o serviço flutuante estiver em execução em segundo plano
         if (!FloatingOverlayService.isServiceRunning) {
             IrisOverlayServer.stop()
         }
@@ -122,8 +131,6 @@ class MainActivity : FlutterActivity() {
             IrisOverlayServer.notifyOverlayPermissionResult(granted)
         } else if (requestCode == REQ_CODE_MEDIA_PROJECTION) {
             if (resultCode == Activity.RESULT_OK && data != null) {
-                // Armazena o token de consentimento único (Android 14+ exige que getMediaProjection
-                // seja chamado apenas uma vez e somente após o ForegroundService estar ativo).
                 FloatingOverlayService.storeMediaProjectionConsent(resultCode, data)
                 if (FloatingOverlayService.isServiceRunning) {
                     FloatingOverlayService.instance?.ensureMediaProjectionActive()

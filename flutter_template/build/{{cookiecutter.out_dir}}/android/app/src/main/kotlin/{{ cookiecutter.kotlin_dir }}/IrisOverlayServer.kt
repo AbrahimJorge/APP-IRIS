@@ -1,4 +1,4 @@
-package {{ cookiecutter.kotlin_dir }}
+package {{ cookiecutter.org_name_2 }}.{{ cookiecutter.package_name }}
 
 import android.content.Context
 import android.content.Intent
@@ -38,6 +38,26 @@ object IrisOverlayServer {
 
     @Volatile
     var appContext: Context? = null
+
+    @Volatile
+    var currentActivity: MainActivity? = null
+
+    fun start(context: Context? = null) {
+        if (context is MainActivity) {
+            currentActivity = context
+            appContext = context.applicationContext
+        } else if (context != null) {
+            appContext = context.applicationContext
+        }
+        startServer()
+    }
+
+    fun updateActivity(activity: MainActivity?) {
+        currentActivity = activity
+        if (activity != null) {
+            appContext = activity.applicationContext
+        }
+    }
 
     @Synchronized
     fun startServer() {
@@ -115,100 +135,76 @@ object IrisOverlayServer {
             when (cmd) {
                 "start_overlay", "start" -> {
                     val translationsObj = jsonObj.optJSONObject("translations")
-                    val act = MainActivity.instance
-                    if (act != null) {
-                        act.runOnUiThread {
-                            act.checkAndStartOverlay()
-                            if (translationsObj != null) {
-                                FloatingOverlayService.instance?.updateTranslations(translationsObj)
+                    if (translationsObj != null) {
+                        FloatingOverlayService.updateTranslations(translationsObj)
+                    }
+                    val act = currentActivity ?: MainActivity.instance
+                    val ctx = act ?: appContext ?: FloatingOverlayService.instance
+                    if (ctx != null) {
+                        val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                            Settings.canDrawOverlays(ctx)
+                        if (!canOverlay && act != null) {
+                            act.runOnUiThread { act.requestOverlayPermission() }
+                        } else if (!FloatingOverlayService.hasMediaProjectionConsent() && act != null) {
+                            act.runOnUiThread { act.requestScreenProjection() }
+                        } else if (canOverlay) {
+                            val intent = Intent(ctx, FloatingOverlayService::class.java).apply {
+                                action = FloatingOverlayService.ACTION_START
                             }
-                        }
-                    } else {
-                        val ctx = appContext
-                        if (ctx != null) {
-                            val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
-                                Settings.canDrawOverlays(ctx)
-                            if (canOverlay) {
-                                val intent = Intent(ctx, FloatingOverlayService::class.java)
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                    ctx.startForegroundService(intent)
-                                } else {
-                                    ctx.startService(intent)
-                                }
-                                if (translationsObj != null) {
-                                    FloatingOverlayService.instance?.updateTranslations(translationsObj)
-                                }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                ctx.startForegroundService(intent)
+                            } else {
+                                ctx.startService(intent)
                             }
                         }
                     }
                 }
 
                 "stop_overlay", "stop" -> {
-                    val act = MainActivity.instance
-                    if (act != null) {
-                        act.runOnUiThread {
-                            act.stopOverlayService()
-                        }
-                    } else {
-                        val ctx = appContext ?: FloatingOverlayService.instance
-                        if (ctx != null) {
-                            ctx.stopService(Intent(ctx, FloatingOverlayService::class.java))
-                        } else {
-                            FloatingOverlayService.instance?.stopSelf()
-                        }
+                    val ctx = currentActivity ?: MainActivity.instance ?: appContext ?: FloatingOverlayService.instance
+                    if (ctx != null) {
+                        ctx.stopService(Intent(ctx, FloatingOverlayService::class.java))
                     }
+                    FloatingOverlayService.instance?.stopSelf()
                 }
 
                 "set_language" -> {
                     val translationsObj = jsonObj.optJSONObject("translations") ?: jsonObj
-                    FloatingOverlayService.instance?.updateTranslations(translationsObj)
+                    FloatingOverlayService.updateTranslations(translationsObj)
                 }
 
                 "check_permissions" -> {
-                    val act = MainActivity.instance
-                    val ctx = act ?: appContext ?: FloatingOverlayService.instance
+                    val ctx = currentActivity ?: MainActivity.instance ?: appContext ?: FloatingOverlayService.instance
                     val overlayGranted = if (ctx != null) {
                         Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx)
                     } else {
                         false
                     }
-                    val mpGranted = FloatingOverlayService.hasValidMediaProjectionToken()
+                    val mpGranted = FloatingOverlayService.hasMediaProjectionConsent()
                     val resp = JSONObject().apply {
                         put("event", "permissions_status")
                         put("overlay", overlayGranted)
                         put("media_projection", mpGranted)
-                        put("running", FloatingOverlayService.isServiceRunning())
+                        put("running", FloatingOverlayService.isServiceRunning)
                     }
-                    broadcastEvent(resp.toString())
+                    broadcastEvent(resp)
                 }
 
                 "request_overlay_permission" -> {
-                    val act = MainActivity.instance
+                    val act = currentActivity ?: MainActivity.instance
                     if (act != null) {
-                        act.runOnUiThread {
-                            act.requestOverlayPermissionFromPython()
-                        }
+                        act.runOnUiThread { act.requestOverlayPermission() }
                     } else {
-                        val resp = JSONObject().apply {
-                            put("event", "overlay_permission_result")
-                            put("granted", false)
-                        }
-                        broadcastEvent(resp.toString())
+                        notifyOverlayPermissionResult(false)
                     }
                 }
 
                 "request_screen_capture" -> {
-                    val act = MainActivity.instance
+                    val act = currentActivity ?: MainActivity.instance
                     if (act != null) {
-                        act.runOnUiThread {
-                            act.requestMediaProjectionPermission()
-                        }
+                        act.runOnUiThread { act.requestScreenProjection() }
                     } else {
-                        val resp = JSONObject().apply {
-                            put("event", "media_projection_result")
-                            put("granted", false)
-                        }
-                        broadcastEvent(resp.toString())
+                        notifyMediaProjectionResult(false)
                     }
                 }
 
@@ -224,11 +220,43 @@ object IrisOverlayServer {
         }
     }
 
-    /**
-     * Envia um evento JSON para todos os clientes Python conectados e para o EventChannel Flutter.
-     */
+    fun notifyOverlayPermissionResult(granted: Boolean) {
+        val resp = JSONObject().apply {
+            put("event", "overlay_permission_result")
+            put("granted", granted)
+        }
+        broadcastEvent(resp)
+    }
+
+    fun notifyMediaProjectionResult(granted: Boolean) {
+        val resp = JSONObject().apply {
+            put("event", "media_projection_result")
+            put("granted", granted)
+        }
+        broadcastEvent(resp)
+    }
+
+    fun notifyCaptureDenied() {
+        val resp = JSONObject().apply {
+            put("event", "capture_denied")
+        }
+        broadcastEvent(resp)
+    }
+
+    fun broadcastEvent(jsonObj: JSONObject) {
+        IrisOverlayPlugin.emitEvent(jsonObj)
+        sendToTcpClients(jsonObj.toString())
+    }
+
     fun broadcastEvent(jsonStr: String) {
-        IrisOverlayPlugin.notifyEventFromNative(jsonStr)
+        try {
+            IrisOverlayPlugin.emitEvent(JSONObject(jsonStr))
+        } catch (_: Exception) {
+        }
+        sendToTcpClients(jsonStr)
+    }
+
+    private fun sendToTcpClients(jsonStr: String) {
         synchronized(writeLock) {
             val deadWriters = mutableListOf<PrintWriter>()
             for (writer in clients) {
@@ -246,6 +274,11 @@ object IrisOverlayServer {
                 clients.removeAll(deadWriters.toSet())
             }
         }
+    }
+
+    @Synchronized
+    fun stop() {
+        stopServer()
     }
 
     @Synchronized

@@ -1,4 +1,4 @@
-package {{ cookiecutter.org_name_2 }}.{{ cookiecutter.package_name }}
+package br.org.eldorado.iris.iris
 
 import android.content.Context
 import android.content.Intent

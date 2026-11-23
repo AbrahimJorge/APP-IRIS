@@ -1,4 +1,4 @@
-package {{ cookiecutter.kotlin_dir }}
+package {{ cookiecutter.org_name_2 }}.{{ cookiecutter.package_name }}
 
 import android.app.*
 import android.content.Context
@@ -42,7 +42,7 @@ import kotlin.math.min
  * Serviço Android em primeiro plano responsável pela Bolha Flutuante Nativa do IRIS ("Modo Tela").
  * Renderiza a bolha circular sobre outros aplicativos (TYPE_APPLICATION_OVERLAY), gerencia o menu
  * flutuante (Clique, Seleção, Desativar), captura frames via MediaProjection + VirtualDisplay +
- * ImageReader e envia o RGB ou recorte JPEG ao serviço Python do IRIS para classificação oficial.
+ * ImageReader e envia o RGB ou amostras da região ao serviço Python do IRIS para classificação oficial.
  */
 class FloatingOverlayService : Service() {
 
@@ -51,18 +51,29 @@ class FloatingOverlayService : Service() {
         private const val NOTIFICATION_ID = 18274
         private const val CHANNEL_ID = "iris_overlay_channel"
 
+        const val ACTION_START = "br.org.eldorado.iris.ACTION_START_OVERLAY"
+        const val ACTION_STOP = "br.org.eldorado.iris.ACTION_STOP_OVERLAY"
+
         var instance: FloatingOverlayService? = null
         var mediaProjectionPermissionResultData: Intent? = null
         var mediaProjectionPermissionResultCode: Int = Activity.RESULT_CANCELED
         private var consentTokenConsumed: Boolean = false
+        private var pendingTranslations: JSONObject? = null
 
-        fun isServiceRunning(): Boolean = instance != null
+        val isServiceRunning: Boolean
+            get() = instance != null
+
+        fun hasMediaProjectionConsent(): Boolean = hasValidMediaProjectionToken()
 
         fun hasValidMediaProjectionToken(): Boolean {
             val activeProjection = instance?.mediaProjection != null
             val unconsumedToken = mediaProjectionPermissionResultCode == Activity.RESULT_OK &&
                 mediaProjectionPermissionResultData != null && !consentTokenConsumed
             return activeProjection || unconsumedToken
+        }
+
+        fun storeMediaProjectionConsent(resultCode: Int, data: Intent?) {
+            onNewMediaProjectionConsent(resultCode, data)
         }
 
         fun onNewMediaProjectionConsent(resultCode: Int, data: Intent?) {
@@ -72,6 +83,11 @@ class FloatingOverlayService : Service() {
             instance?.let { service ->
                 service.mainHandler.post { service.ensureMediaProjectionActive() }
             }
+        }
+
+        fun updateTranslations(jsonObj: JSONObject) {
+            pendingTranslations = jsonObj
+            instance?.applyTranslations(jsonObj)
         }
     }
 
@@ -176,6 +192,7 @@ class FloatingOverlayService : Service() {
             setupFloatingPill()
             setupFloatingMenu()
             setupFloatingBubble()
+            pendingTranslations?.let { applyTranslations(it) }
         } catch (e: Exception) {
             Log.e(TAG, "Erro ao criar views no WindowManager: ${e.message}", e)
             stopSelf()
@@ -183,6 +200,10 @@ class FloatingOverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
             stopSelf()
             return START_NOT_STICKY
@@ -1109,7 +1130,7 @@ class FloatingOverlayService : Service() {
         pythonResponseTimeoutRunnable = null
     }
 
-    fun updateTranslations(jsonObj: JSONObject) {
+    fun applyTranslations(jsonObj: JSONObject) {
         mainHandler.post {
             txtOptClick = jsonObj.optString("opt_click", txtOptClick)
             txtOptSelect = jsonObj.optString("opt_select", txtOptSelect)
@@ -1124,6 +1145,24 @@ class FloatingOverlayService : Service() {
             lblSelecaoText?.text = txtOptSelect
             lblDesativarText?.text = txtOptDisable
         }
+    }
+
+    fun updateSingleColor(hex: String, name: String, detail: String) {
+        val obj = JSONObject().apply {
+            put("mode", "point")
+            put("hex", hex)
+            put("name", name)
+            put("specific_name", detail.ifBlank { name })
+        }
+        updatePillUi(obj)
+    }
+
+    fun updateAreaColors(colorsArray: JSONArray) {
+        val obj = JSONObject().apply {
+            put("mode", "area")
+            put("colors", colorsArray)
+        }
+        updatePillUi(obj)
     }
 
     fun updatePillUi(jsonObj: JSONObject) {
