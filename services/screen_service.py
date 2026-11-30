@@ -814,12 +814,25 @@ class AndroidOverlayBridge:
                 self.sock = None
                 return False
 
+    def _get_dataset_csv_path(self) -> str:
+        try:
+            p = self.service.dataset._resolve_csv_path()
+            if p and os.path.exists(p):
+                return os.path.abspath(p)
+        except Exception:
+            pass
+        return ""
+
     def check_permissions(self, timeout: float = 1.5) -> dict:
         """Consulta o servidor nativo sobre o estado real de SYSTEM_ALERT_WINDOW e MediaProjection."""
         if not self.is_connected and not self.connect(timeout=1.0):
             return {"available": False, "overlay": False, "media_projection": False}
         self._perm_event.clear()
-        if not self.send({"cmd": "check_permissions"}):
+        payload = {"cmd": "check_permissions"}
+        csv_path = self._get_dataset_csv_path()
+        if csv_path:
+            payload["csv_path"] = csv_path
+        if not self.send(payload):
             return {"available": False, "overlay": False, "media_projection": False}
         self._perm_event.wait(timeout=timeout)
         return {
@@ -853,7 +866,11 @@ class AndroidOverlayBridge:
         if not self.is_connected:
             if not self.connect():
                 return False
-        return self.send({"cmd": "start"})
+        payload = {"cmd": "start"}
+        csv_path = self._get_dataset_csv_path()
+        if csv_path:
+            payload["csv_path"] = csv_path
+        return self.send(payload)
 
     def stop_overlay(self):
         """Oculta o overlay nativo e desativa o serviço de primeiro plano e MediaProjection."""

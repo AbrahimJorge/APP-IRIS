@@ -131,6 +131,10 @@ object IrisOverlayServer {
         try {
             val jsonObj = JSONObject(jsonStr)
             val cmd = jsonObj.optString("cmd", "")
+            val csvPath = jsonObj.optString("csv_path", "")
+            if (csvPath.isNotBlank()) {
+                FloatingOverlayService.setDatasetCsvPath(csvPath)
+            }
 
             when (cmd) {
                 "start_overlay", "start" -> {
