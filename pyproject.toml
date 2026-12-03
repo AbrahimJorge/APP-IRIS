@@ -1,0 +1,74 @@
+[project]
+name = "iris"
+version = "1.0.0"
+description = "IRIS - Intelligent Recognition & Identification System"
+dependencies =  [
+    "flet==1.0.4",
+    "flet-camera==1.0.4",
+    "flet-permission-handler==1.0.4",
+    "opencv-python==5.0.0.93",
+    "numpy==2.4.6",
+    "pillow==12.3.0",
+    "pandas==3.0.3",
+    "scipy==1.18.0",
+]
+
+[tool.flet]
+org = "br.org.eldorado.iris"
+product = "IRIS"
+icon_background = "#EAF0FD"
+
+[tool.flet.app]
+path = "."
+exclude = [
+    "flutter_template",
+    "tests",
+    "venv",
+    "build",
+    ".git",
+    ".vscode"
+]
+
+[tool.flet.template]
+url = "flutter_template/build"
+
+[tool.flet.flutter.pubspec.dependency_overrides]
+path_provider_android = "2.2.23"
+shared_preferences_android = "2.4.28"
+
+[tool.flet.splash]
+color = "#F5F7FA"
+dark_color = "#F5F7FA"
+icon_background = "#EAF0FD"
+icon_dark_background = "#EAF0FD"
+android = true
+ios = true
+web = true
+
+[tool.flet.android]
+icon_background = "#EAF0FD"
+permissions = [
+    "android.permission.CAMERA",
+    "android.permission.SYSTEM_ALERT_WINDOW",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
+    "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.READ_MEDIA_IMAGES",
+    "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+]
+
+[tool.flet.android.permission]
+"android.permission.CAMERA" = true
+"android.permission.SYSTEM_ALERT_WINDOW" = true
+"android.permission.FOREGROUND_SERVICE" = true
+"android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" = true
+"android.permission.FOREGROUND_SERVICE_SPECIAL_USE" = true
+"android.permission.POST_NOTIFICATIONS" = true
+"android.permission.RECORD_AUDIO" = false
+"android.permission.READ_EXTERNAL_STORAGE" = true
+"android.permission.WRITE_EXTERNAL_STORAGE" = true
+"android.permission.READ_MEDIA_IMAGES" = true
+"android.permission.READ_MEDIA_VISUAL_USER_SELECTED" = true

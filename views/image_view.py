@@ -1,18 +1,26 @@
 import time
 import threading
 import flet as ft
-from theme import (
-    COLOR_BG,
-    COLOR_PRIMARY,
-    COLOR_CARD_BG,
-    COLOR_CARD_BORDER,
-    COLOR_TEXT_PRIMARY,
-    COLOR_TEXT_MUTED,
-    COLOR_ICON_BG,
-    COLOR_BORDER_SUBTLE,
-)
+from theme import *
 from components.bottom_nav import build_bottom_nav
 from services.image_service import ImageService
+from services.i18n_service import I18nService
+
+try:
+    import tkinter as tk
+    from tkinter import filedialog
+    HAS_TKINTER = True
+except (ImportError, Exception):
+    tk = None
+    filedialog = None
+    HAS_TKINTER = False
+
+try:
+    import flet_permission_handler as fph
+    HAS_PERM_HANDLER = True
+except (ImportError, Exception):
+    fph = None
+    HAS_PERM_HANDLER = False
 
 
 class ImageUIController:
@@ -23,10 +31,10 @@ class ImageUIController:
 
     def __init__(self, page: ft.Page):
         self.page = page
-        self.mode = "clique"  # 'clique' ou 'selecao'
+        self.mode = "clique"
         self.service = ImageService()
+        self.i18n = I18nService.get_instance()
 
-        # Estado da imagem e seleção
         self.has_image_loaded = False
         self.has_selected_color = False
         self.has_selected_area = False
@@ -34,27 +42,22 @@ class ImageUIController:
         self.display_w = 360
         self.display_h = 380
 
-        # Alvo e seleção
         self.target_x = 0.0
         self.target_y = 0.0
         self.drag_start = None
         self.drag_cur = None
 
-        # Rastreamento de arrasto contínuo no modo clique
         self._last_drag_time = 0.0
         self._last_drag_pos = None
         self._is_drag_updating = False
         self._reticle_timer = None
 
-        # Dados da cor selecionada (ponto)
         self.point_color_name = ""
         self.point_color_detail = ""
         self.point_color_hex = ""
 
-        # Dados das cores identificadas (área)
         self.area_colors = []
 
-        # Referências aos controles
         self.tab_clique = None
         self.tab_selecao = None
         self.upload_prompt = None
@@ -69,37 +72,164 @@ class ImageUIController:
         self.result_container = None
         self.btn_select_other = None
 
-    def pick_image(self):
-        """Abre o seletor nativo de arquivos de forma assíncrona/thread separada."""
-        def _open():
-            try:
-                import tkinter as tk
-                from tkinter import filedialog
-                root = tk.Tk()
-                root.withdraw()
-                root.attributes("-topmost", True)
-                path = filedialog.askopenfilename(
-                    title="Selecione uma Imagem",
-                    filetypes=[("Imagens", "*.png *.jpg *.jpeg *.bmp *.webp *.heic")],
-                )
-                root.destroy()
-                if path:
-                    # Carrega e processa a imagem em segundo plano
-                    res = self.service.load_image(path)
-                    if res:
-                        # Despacha a atualização visual de volta para o loop principal do Flet
-                        if self.page and hasattr(self.page, "loop") and self.page.loop:
-                            self.page.loop.call_soon_threadsafe(self.apply_loaded_image, res)
-                        else:
-                            self.apply_loaded_image(res)
-            except Exception as e:
-                print(f"Erro na seleção de arquivo: {e}")
+        # Inicializa o FilePicker para ambiente mobile (Android Photo Picker / iOS)
+        self.file_picker = ft.FilePicker()
+        if hasattr(page, "services") and self.file_picker not in page.services:
+            page.services.append(self.file_picker)
 
-        threading.Thread(target=_open, daemon=True).start()
+        self.perm_handler = None
+        if HAS_PERM_HANDLER:
+            try:
+                self.perm_handler = fph.PermissionHandler()
+                if hasattr(page, "services") and self.perm_handler not in page.services:
+                    page.services.append(self.perm_handler)
+            except Exception:
+                self.perm_handler = None
+
+    def _show_message(self, text: str):
+        if not self.page or not text:
+            return
+        try:
+            snack = ft.SnackBar(
+                content=ft.Text(text, color="#FFFFFF", size=12.5),
+                bgcolor="#1E293B",
+                duration=3000,
+            )
+            self.page.overlay.append(snack)
+            snack.open = True
+            self.page.update()
+        except Exception:
+            pass
+
+    async def _request_media_permission_fallback(self) -> bool:
+        """
+        Solicita permissão de mídia (READ_MEDIA_IMAGES / acesso parcial a fotos)
+        apenas quando o seletor de arquivos de fallback exigir autorização explícita.
+        """
+        if not self.perm_handler:
+            return False
+        try:
+            status = await self.perm_handler.get_status(fph.Permission.PHOTOS)
+            accepted_statuses = {fph.PermissionStatus.GRANTED}
+            if hasattr(fph.PermissionStatus, "LIMITED"):
+                accepted_statuses.add(fph.PermissionStatus.LIMITED)
+            if status in accepted_statuses:
+                return True
+
+            req = await self.perm_handler.request(fph.Permission.PHOTOS)
+            if req in accepted_statuses:
+                return True
+
+            # Fallback apenas para versões antigas do Android (API <= 32)
+            req_storage = await self.perm_handler.request(fph.Permission.STORAGE)
+            return req_storage in accepted_statuses
+        except Exception as e:
+            print(f"Aviso ao solicitar permissão de fotos em fallback: {e}")
+            return False
+
+    def pick_image(self):
+        """
+        Abre o seletor nativo de fotos (Objetivo 3.2):
+        - No desktop (Windows/Linux/Mac): Tkinter filedialog.
+        - No Android/iOS: Prioriza o Android Photo Picker nativo via FilePicker sem solicitar
+          permissão ampla desnecessária; solicita READ_MEDIA_IMAGES apenas se o mecanismo exigir.
+        """
+        if HAS_TKINTER:
+            def _open_desktop():
+                try:
+                    root = tk.Tk()
+                    root.withdraw()
+                    root.attributes("-topmost", True)
+                    path = filedialog.askopenfilename(
+                        title="Selecione uma Imagem",
+                        filetypes=[("Imagens", "*.png *.jpg *.jpeg *.bmp *.webp *.heic")],
+                    )
+                    root.destroy()
+                    if path:
+                        res = self.service.load_image(file_path=path)
+                        if res:
+                            if self.page and hasattr(self.page, "loop") and self.page.loop:
+                                self.page.loop.call_soon_threadsafe(self.apply_loaded_image, res)
+                            else:
+                                self.apply_loaded_image(res)
+                except Exception as e:
+                    print(f"Erro no seletor de arquivos desktop: {e}")
+
+            threading.Thread(target=_open_desktop, daemon=True).start()
+            return
+
+        # No celular (Android/iOS), usa o Android Photo Picker nativo via FilePicker
+        async def _open_mobile():
+            files = None
+            try:
+                files = await self.file_picker.pick_files(
+                    dialog_title="Selecione uma Imagem",
+                    file_type=ft.FilePickerFileType.IMAGE,
+                    allow_multiple=False,
+                    with_data=True,
+                )
+            except Exception as e:
+                err_str = str(e).lower()
+                if "permission" in err_str or "denied" in err_str or "security" in err_str:
+                    granted = await self._request_media_permission_fallback()
+                    if granted:
+                        try:
+                            files = await self.file_picker.pick_files(
+                                dialog_title="Selecione uma Imagem",
+                                file_type=ft.FilePickerFileType.IMAGE,
+                                allow_multiple=False,
+                                with_data=True,
+                            )
+                        except Exception as e2:
+                            print(f"Erro após autorizar mídia: {e2}")
+                    else:
+                        self._show_message(
+                            self.i18n.t(
+                                "perm_image_denied",
+                                "Permissão de acesso às imagens negada. Selecione uma foto pelo seletor do sistema ou autorize o acesso.",
+                            )
+                        )
+                        return
+                else:
+                    print(f"Erro ao selecionar imagem via FilePicker no celular: {e}")
+                    return
+
+            if not files or len(files) == 0:
+                if not self.has_image_loaded:
+                    self._show_message(self.i18n.t("perm_image_cancelled", "Seleção de imagem cancelada."))
+                return
+
+            selected_file = files[0]
+            file_path = getattr(selected_file, "path", None)
+            file_bytes = getattr(selected_file, "bytes", None)
+            res = self.service.load_image(file_path=file_path, image_bytes=file_bytes)
+
+            # Caso o caminho físico exija permissão de leitura em versões antigas do Android sem bytes em memória
+            if res is None and file_path and not file_bytes:
+                granted = await self._request_media_permission_fallback()
+                if granted:
+                    res = self.service.load_image(file_path=file_path)
+                else:
+                    self._show_message(
+                        self.i18n.t(
+                            "perm_image_denied",
+                            "Permissão de acesso às imagens negada. Selecione uma foto pelo seletor do sistema ou autorize o acesso.",
+                        )
+                    )
+                    return
+
+            if res:
+                self.apply_loaded_image(res)
+
+        if hasattr(self.page, "run_task"):
+            self.page.run_task(_open_mobile)
+        elif self.page and hasattr(self.page, "loop") and self.page.loop:
+            import asyncio
+            asyncio.run_coroutine_threadsafe(_open_mobile(), self.page.loop)
 
     def load_selected_file(self, file_path: str):
         """Carrega a imagem selecionada e prepara a interface."""
-        res = self.service.load_image(file_path)
+        res = self.service.load_image(file_path=file_path)
         if not res:
             return
         if self.page and hasattr(self.page, "loop") and self.page.loop:
@@ -117,7 +247,6 @@ class ImageUIController:
         self.display_w = res["display_width"]
         self.display_h = res["display_height"]
 
-        # Configura imagem e camadas interativas
         if self.image_control:
             self.image_control.src = res["data_uri"]
             self.image_control.width = self.display_w
@@ -375,8 +504,9 @@ class ImageUIController:
             self.tab_selecao.content.color = COLOR_TEXT_MUTED if is_clique else COLOR_PRIMARY
             self.tab_selecao.content.weight = ft.FontWeight.W_500 if is_clique else ft.FontWeight.W_700
 
+        i18n = I18nService.get_instance()
         if self.badge_text:
-            self.badge_text.value = "TOQUE EM UM PONTO" if is_clique else "SELECIONE UMA ÁREA"
+            self.badge_text.value = i18n.t("waiting_click").upper() if is_clique else i18n.t("waiting_select").upper()
 
         if self.target_ring:
             self.target_ring.visible = is_clique and self.has_selected_color
@@ -385,9 +515,9 @@ class ImageUIController:
 
         if self.instruction_text:
             self.instruction_text.value = (
-                "Toque no ponto para identificar a cor"
+                i18n.t("image_tap_hint")
                 if is_clique
-                else "Segure e arraste para selecionar uma área"
+                else i18n.t("image_drag_hint")
             )
 
         self._render_result_card()
@@ -399,7 +529,6 @@ class ImageUIController:
             return
 
         if not self.has_image_loaded:
-            # Estado sem imagem carregada
             self.result_container.content = ft.Row(
                 spacing=14,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -447,7 +576,6 @@ class ImageUIController:
 
         if self.mode == "clique":
             if not self.has_selected_color:
-                # Imagem carregada, aguardando toque
                 self.result_container.content = ft.Row(
                     spacing=14,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -470,20 +598,20 @@ class ImageUIController:
                             expand=True,
                             controls=[
                                 ft.Text(
-                                    "NENHUMA COR SELECIONADA",
+                                    I18nService.get_instance().t("waiting_click").upper(),
                                     size=10,
                                     weight=ft.FontWeight.W_700,
                                     color=COLOR_TEXT_MUTED,
                                     style=ft.TextStyle(letter_spacing=0.5),
                                 ),
                                 ft.Text(
-                                    "Toque na foto",
+                                    I18nService.get_instance().t("image_tap_hint"),
                                     size=16,
                                     weight=ft.FontWeight.BOLD,
                                     color=COLOR_TEXT_PRIMARY,
                                 ),
                                 ft.Text(
-                                    "Toque em qualquer ponto da foto para identificar a cor.",
+                                    I18nService.get_instance().t("waiting_click_desc"),
                                     size=12,
                                     color=COLOR_TEXT_MUTED,
                                 ),
@@ -492,7 +620,6 @@ class ImageUIController:
                     ],
                 )
             else:
-                # Cor identificada no ponto
                 self.result_container.content = ft.Row(
                     spacing=14,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -531,7 +658,6 @@ class ImageUIController:
                     ],
                 )
         else:
-            # Modo Seleção: Cores uma embaixo da outra
             if not self.has_selected_area or not self.area_colors:
                 self.result_container.content = ft.Row(
                     spacing=14,
@@ -555,20 +681,20 @@ class ImageUIController:
                             expand=True,
                             controls=[
                                 ft.Text(
-                                    "NENHUMA ÁREA SELECIONADA",
+                                    I18nService.get_instance().t("waiting_select").upper(),
                                     size=10,
                                     weight=ft.FontWeight.W_700,
                                     color=COLOR_TEXT_MUTED,
                                     style=ft.TextStyle(letter_spacing=0.5),
                                 ),
                                 ft.Text(
-                                    "Selecione uma região",
+                                    I18nService.get_instance().t("select_area_hint"),
                                     size=16,
                                     weight=ft.FontWeight.BOLD,
                                     color=COLOR_TEXT_PRIMARY,
                                 ),
                                 ft.Text(
-                                    "Segure e arraste sobre a foto para listar as cores.",
+                                    I18nService.get_instance().t("waiting_select_desc"),
                                     size=12,
                                     color=COLOR_TEXT_MUTED,
                                 ),
@@ -649,14 +775,13 @@ class ImageUIController:
 
 def ImageView(page: ft.Page) -> ft.View:
     """Retorna a tela de Análise por Imagem."""
+    i18n = I18nService.get_instance()
     ctrl = ImageUIController(page)
 
     def navigate_away(route: str):
-        # Remove a imagem e limpa a memória ao sair da tela
         ctrl.clear_image()
         page.navigate(route)
 
-    # 1. Topo: Botão Voltar + Breadcrumb
     header = ft.Row(
         spacing=14,
         vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -680,7 +805,7 @@ def ImageView(page: ft.Page) -> ft.View:
                 ),
             ),
             ft.Text(
-                "IRIS / Imagem",
+                f"{i18n.t('breadcrumb_iris')} / {i18n.t('nav_image')}",
                 size=14,
                 weight=ft.FontWeight.W_600,
                 color=COLOR_TEXT_MUTED,
@@ -688,12 +813,11 @@ def ImageView(page: ft.Page) -> ft.View:
         ],
     )
 
-    # 2. Título & Subtítulo
     title_section = ft.Column(
         spacing=4,
         controls=[
             ft.Text(
-                "Imagem",
+                i18n.t("nav_image"),
                 size=24,
                 weight=ft.FontWeight.BOLD,
                 color=COLOR_TEXT_PRIMARY,
@@ -706,7 +830,6 @@ def ImageView(page: ft.Page) -> ft.View:
         ],
     )
 
-    # 3. Seletor de Modo (Clique vs Seleção)
     ctrl.tab_clique = ft.Container(
         expand=True,
         padding=ft.Padding.symmetric(vertical=9),
@@ -714,7 +837,7 @@ def ImageView(page: ft.Page) -> ft.View:
         bgcolor=COLOR_ICON_BG,
         alignment=ft.Alignment.CENTER,
         content=ft.Text(
-            "Clique",
+            i18n.t("tab_clique"),
             size=13,
             weight=ft.FontWeight.W_700,
             color=COLOR_PRIMARY,
@@ -728,7 +851,7 @@ def ImageView(page: ft.Page) -> ft.View:
         border_radius=10,
         alignment=ft.Alignment.CENTER,
         content=ft.Text(
-            "Seleção",
+            i18n.t("tab_selecao"),
             size=13,
             weight=ft.FontWeight.W_500,
             color=COLOR_TEXT_MUTED,
@@ -747,7 +870,6 @@ def ImageView(page: ft.Page) -> ft.View:
         ),
     )
 
-    # 4. Viewport da Imagem
     ctrl.upload_prompt = ft.GestureDetector(
         mouse_cursor=ft.MouseCursor.CLICK,
         on_tap=lambda _: ctrl.pick_image(),
@@ -795,7 +917,6 @@ def ImageView(page: ft.Page) -> ft.View:
         visible=False,
     )
 
-    # Badge Superior Esquerdo ((•)) TOQUE EM UM PONTO
     ctrl.badge_text = ft.Text(
         "TOQUE EM UM PONTO",
         size=10,
@@ -820,7 +941,6 @@ def ImageView(page: ft.Page) -> ft.View:
         ),
     )
 
-    # Mira de seleção no ponto (vazada, sem ponto central obstrutivo, com sombra sutil)
     ctrl.target_ring = ft.Container(
         width=32,
         height=32,
@@ -835,7 +955,6 @@ def ImageView(page: ft.Page) -> ft.View:
         visible=False,
     )
 
-    # Caixa de seleção de área
     ctrl.selection_box = ft.Container(
         border_radius=8,
         border=ft.Border.all(2.0, "#FFFFFF"),
@@ -843,7 +962,6 @@ def ImageView(page: ft.Page) -> ft.View:
         visible=False,
     )
 
-    # Pílula de instrução inferior
     ctrl.instruction_text = ft.Text(
         "Toque no ponto para identificar a cor",
         size=11.5,
@@ -862,37 +980,48 @@ def ImageView(page: ft.Page) -> ft.View:
         ),
     )
 
-    # Handlers de Gestos
+    def _get_coords(e):
+        pos = getattr(e, "local_position", None)
+        if pos is not None and hasattr(pos, "x") and hasattr(pos, "y"):
+            return float(pos.x), float(pos.y)
+        if hasattr(e, "local_x") and e.local_x is not None:
+            return float(e.local_x), float(e.local_y)
+        return None
+
     def on_tap_down(e: ft.TapEvent):
         if not ctrl.has_image_loaded:
             ctrl.pick_image()
             return
-        if ctrl.mode == "clique" and e.local_position:
-            ctrl.handle_tap_down(e.local_position.x, e.local_position.y)
+        coords = _get_coords(e)
+        if ctrl.mode == "clique" and coords:
+            ctrl.handle_tap_down(coords[0], coords[1])
 
     def on_tap_up(e: ft.TapEvent):
         if not ctrl.has_image_loaded:
             return
-        if ctrl.mode == "clique" and e.local_position:
-            ctrl.handle_tap_up(e.local_position.x, e.local_position.y)
+        coords = _get_coords(e)
+        if ctrl.mode == "clique" and coords:
+            ctrl.handle_tap_up(coords[0], coords[1])
 
     def on_pan_start(e: ft.DragStartEvent):
         if not ctrl.has_image_loaded:
             return
-        if e.local_position:
+        coords = _get_coords(e)
+        if coords:
             if ctrl.mode == "clique":
-                ctrl.handle_tap_down(e.local_position.x, e.local_position.y)
+                ctrl.handle_tap_down(coords[0], coords[1])
             elif ctrl.mode == "selecao":
-                ctrl.handle_pan_start(e.local_position.x, e.local_position.y)
+                ctrl.handle_pan_start(coords[0], coords[1])
 
     def on_pan_update(e: ft.DragUpdateEvent):
         if not ctrl.has_image_loaded:
             return
-        if e.local_position:
+        coords = _get_coords(e)
+        if coords:
             if ctrl.mode == "clique":
-                ctrl.handle_drag_point(e.local_position.x, e.local_position.y)
+                ctrl.handle_drag_point(coords[0], coords[1])
             elif ctrl.mode == "selecao":
-                ctrl.handle_pan_update(e.local_position.x, e.local_position.y)
+                ctrl.handle_pan_update(coords[0], coords[1])
 
     def on_pan_end(e: ft.DragEndEvent):
         if not ctrl.has_image_loaded:
@@ -934,7 +1063,6 @@ def ImageView(page: ft.Page) -> ft.View:
         ),
     )
 
-    # 5. Card de Resultado de Cor
     ctrl.result_container = ft.Container(
         bgcolor=COLOR_CARD_BG,
         border=ft.Border.all(1.2, COLOR_CARD_BORDER),
@@ -955,7 +1083,6 @@ def ImageView(page: ft.Page) -> ft.View:
         color=COLOR_TEXT_MUTED,
     )
 
-    # 6. Botão "Selecionar outra imagem"
     ctrl.btn_select_other = ft.GestureDetector(
         mouse_cursor=ft.MouseCursor.CLICK,
         on_tap=lambda _: ctrl.pick_image(),
@@ -976,7 +1103,7 @@ def ImageView(page: ft.Page) -> ft.View:
                         size=20,
                     ),
                     ft.Text(
-                        "Selecionar outra imagem",
+                        i18n.t("image_select_other"),
                         size=14,
                         weight=ft.FontWeight.W_700,
                         color=COLOR_PRIMARY,
@@ -986,11 +1113,10 @@ def ImageView(page: ft.Page) -> ft.View:
         ),
     )
 
-    # 7. Barra de Navegação Inferior
     bottom_nav = build_bottom_nav(page, active_tab="image")
 
     body_content = ft.Container(
-        width=400,
+        width=min(420, getattr(page, "width", 400) or 400),
         padding=ft.Padding.only(left=20, right=20, top=14, bottom=10),
         content=ft.Column(
             spacing=14,

@@ -1,24 +1,26 @@
 import flet as ft
-from theme import (
-    COLOR_BG,
-    COLOR_CARD_BG,
-    COLOR_CARD_BORDER,
-    COLOR_PRIMARY,
-    COLOR_ICON_BG,
-    COLOR_TEXT_PRIMARY,
-    COLOR_TEXT_HEADING,
-    COLOR_TEXT_MUTED,
-    COLOR_TEXT_CHEVRON,
-    COLOR_BORDER_SUBTLE,
-)
-from services.screen_service import ScreenFloatingService
+from theme import *
+try:
+    from services.screen_service import ScreenFloatingService
+except Exception:
+    class ScreenFloatingService:
+        is_available = False
+        is_running = False
+        @classmethod
+        def get_instance(cls):
+            return cls()
+        def start(self, *a, **kw): pass
+        def stop(self): pass
+        def shutdown(self): pass
 
+from services.i18n_service import I18nService
 
 def build_top_button(icon: str, label: str, on_click):
     """Cria o botão de cabeçalho (Teste / Configurações)."""
-    return ft.GestureDetector(
-        mouse_cursor=ft.MouseCursor.CLICK,
-        on_tap=on_click,
+    return ft.Container(
+        on_click=on_click,
+        border_radius=14,
+        padding=ft.Padding.symmetric(horizontal=4, vertical=2),
         content=ft.Column(
             spacing=5,
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
@@ -31,6 +33,7 @@ def build_top_button(icon: str, label: str, on_click):
                     bgcolor=COLOR_CARD_BG,
                     alignment=ft.Alignment.CENTER,
                     ink=True,
+                    on_click=on_click,
                     content=ft.Icon(icon, color=COLOR_TEXT_PRIMARY, size=22),
                 ),
                 ft.Text(
@@ -64,7 +67,7 @@ def build_feature_card(icon: str, title: str, description: str, on_click):
             spacing=14,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
             controls=[
-                # Ícone em container suave
+                
                 ft.Container(
                     width=48,
                     height=48,
@@ -73,7 +76,7 @@ def build_feature_card(icon: str, title: str, description: str, on_click):
                     alignment=ft.Alignment.CENTER,
                     content=ft.Icon(icon, color=COLOR_PRIMARY, size=24),
                 ),
-                # Textos
+                
                 ft.Column(
                     spacing=3,
                     expand=True,
@@ -92,7 +95,7 @@ def build_feature_card(icon: str, title: str, description: str, on_click):
                         ),
                     ],
                 ),
-                # Seta para a direita
+                
                 ft.Icon(
                     ft.Icons.CHEVRON_RIGHT_ROUNDED,
                     color=COLOR_TEXT_CHEVRON,
@@ -105,26 +108,27 @@ def build_feature_card(icon: str, title: str, description: str, on_click):
 
 def HomeView(page: ft.Page) -> ft.View:
     """Retorna a tela principal do IRIS."""
+    i18n = I18nService.get_instance()
 
-    # Topo com Teste e Configurações
+    
     header_bar = ft.Row(
         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
         vertical_alignment=ft.CrossAxisAlignment.START,
         controls=[
             build_top_button(
                 icon=ft.Icons.REMOVE_RED_EYE_OUTLINED,
-                label="Teste · Em breve",
+                label=i18n.t("home_test_btn"),
                 on_click=lambda _: page.navigate("/daltonism_test"),
             ),
             build_top_button(
                 icon=ft.Icons.SETTINGS_OUTLINED,
-                label="Configurações",
+                label=i18n.t("home_settings_btn"),
                 on_click=lambda _: page.navigate("/settings"),
             ),
         ],
     )
 
-    # Hero com Logo e Slogan
+    
     hero_section = ft.Column(
         horizontal_alignment=ft.CrossAxisAlignment.CENTER,
         spacing=8,
@@ -144,7 +148,7 @@ def HomeView(page: ft.Page) -> ft.View:
             ),
             ft.Container(height=4),
             ft.Text(
-                "No ambiente ou no digital, encontre\na cor de que você precisa.",
+                i18n.t("home_slogan"),
                 size=19,
                 weight=ft.FontWeight.W_600,
                 color=COLOR_TEXT_HEADING,
@@ -153,11 +157,11 @@ def HomeView(page: ft.Page) -> ft.View:
         ],
     )
 
-    # Título da Seção
+    
     section_title = ft.Container(
         padding=ft.Padding.only(left=2, top=6),
         content=ft.Text(
-            "COMO VOCÊ QUER IDENTIFICAR?",
+            i18n.t("home_section_title"),
             size=11.5,
             weight=ft.FontWeight.W_700,
             color=COLOR_TEXT_MUTED,
@@ -165,51 +169,69 @@ def HomeView(page: ft.Page) -> ft.View:
         ),
     )
 
-    # Serviço do Menu Flutuante
+    
     service = ScreenFloatingService.get_instance()
 
+    tela_icon = ft.Icon(
+        ft.Icons.FIT_SCREEN_ROUNDED,
+        color="#059669" if service.is_running else COLOR_PRIMARY,
+        size=24,
+    )
+    tela_icon_box = ft.Container(
+        width=48,
+        height=48,
+        border_radius=13,
+        bgcolor="#ECFDF5" if service.is_running else COLOR_ICON_BG,
+        alignment=ft.Alignment.CENTER,
+        content=tela_icon,
+    )
+
     tela_desc = ft.Text(
-        "Menu flutuante ativo na tela. Toque para desligar."
-        if service.is_running
-        else "Menu flutuante para identificar cores\nem qualquer tela.",
+        i18n.t("home_screen_desc_active") if service.is_running else i18n.t("home_screen_desc_idle"),
         size=12.5,
         color="#059669" if service.is_running else COLOR_TEXT_MUTED,
         weight=ft.FontWeight.W_500 if service.is_running else ft.FontWeight.W_400,
     )
 
     tela_badge = ft.Container(
-        content=ft.Row(
-            tight=True,
-            spacing=4,
-            controls=[
-                ft.Container(width=7, height=7, border_radius=3.5, bgcolor="#10B981"),
-                ft.Text("LIGADO", size=10, weight=ft.FontWeight.W_800, color="#059669"),
-            ],
+        content=(
+            ft.Row(
+                tight=True,
+                spacing=4,
+                controls=[
+                    ft.Container(width=7, height=7, border_radius=3.5, bgcolor="#10B981"),
+                    ft.Text(i18n.t("home_screen_badge_on"), size=10, weight=ft.FontWeight.W_800, color="#059669"),
+                ],
+            )
+            if service.is_running
+            else ft.Icon(
+                ft.Icons.CHEVRON_RIGHT_ROUNDED,
+                color=COLOR_TEXT_CHEVRON,
+                size=20,
+            )
         )
-        if service.is_running
-        else ft.Icon(
-            ft.Icons.CHEVRON_RIGHT_ROUNDED,
-            color=COLOR_TEXT_CHEVRON,
-            size=20,
-        ),
     )
 
     def refresh_tela_card():
         is_on = service.is_running
         tela_desc.value = (
-            "Menu flutuante ativo na tela. Toque para desligar."
+            i18n.t("home_screen_desc_active")
             if is_on
-            else "Menu flutuante para identificar cores\nem qualquer tela."
+            else i18n.t("home_screen_desc_idle")
         )
         tela_desc.color = "#059669" if is_on else COLOR_TEXT_MUTED
         tela_desc.weight = ft.FontWeight.W_500 if is_on else ft.FontWeight.W_400
+
+        tela_icon_box.bgcolor = "#ECFDF5" if is_on else COLOR_ICON_BG
+        tela_icon.color = "#059669" if is_on else COLOR_PRIMARY
+
         tela_badge.content = (
             ft.Row(
                 tight=True,
                 spacing=4,
                 controls=[
                     ft.Container(width=7, height=7, border_radius=3.5, bgcolor="#10B981"),
-                    ft.Text("LIGADO", size=10, weight=ft.FontWeight.W_800, color="#059669"),
+                    ft.Text(i18n.t("home_screen_badge_on"), size=10, weight=ft.FontWeight.W_800, color="#059669"),
                 ],
             )
             if is_on
@@ -235,7 +257,7 @@ def HomeView(page: ft.Page) -> ft.View:
             service.stop()
             refresh_tela_card()
         else:
-            service.start(on_status_change=on_floating_status_change)
+            service.start(on_status_change=on_floating_status_change, page=page)
             refresh_tela_card()
 
     tela_card = ft.Container(
@@ -255,24 +277,13 @@ def HomeView(page: ft.Page) -> ft.View:
             spacing=14,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
             controls=[
-                ft.Container(
-                    width=48,
-                    height=48,
-                    border_radius=13,
-                    bgcolor="#ECFDF5" if service.is_running else COLOR_ICON_BG,
-                    alignment=ft.Alignment.CENTER,
-                    content=ft.Icon(
-                        ft.Icons.FIT_SCREEN_ROUNDED,
-                        color="#059669" if service.is_running else COLOR_PRIMARY,
-                        size=24,
-                    ),
-                ),
+                tela_icon_box,
                 ft.Column(
                     spacing=3,
                     expand=True,
                     controls=[
                         ft.Text(
-                            "Tela",
+                            i18n.t("home_screen_title"),
                             size=16,
                             weight=ft.FontWeight.W_600,
                             color=COLOR_TEXT_PRIMARY,
@@ -285,27 +296,27 @@ def HomeView(page: ft.Page) -> ft.View:
         ),
     )
 
-    # Lista de Cards
+    
     cards_section = ft.Column(
         spacing=12,
         controls=[
             build_feature_card(
                 icon=ft.Icons.PHOTO_CAMERA_OUTLINED,
-                title="Câmera",
-                description="Identifique cores ao seu redor.",
+                title=i18n.t("home_camera_title"),
+                description=i18n.t("home_camera_desc"),
                 on_click=lambda _: page.navigate("/camera"),
             ),
             build_feature_card(
                 icon=ft.Icons.IMAGE_OUTLINED,
-                title="Imagem",
-                description="Escolha uma foto e toque em uma\nregião.",
+                title=i18n.t("home_image_title"),
+                description=i18n.t("home_image_desc"),
                 on_click=lambda _: page.navigate("/image"),
             ),
             tela_card,
         ],
     )
 
-    # Rodapé institucional
+    
     footer = ft.Row(
         alignment=ft.MainAxisAlignment.CENTER,
         spacing=6,
@@ -317,7 +328,7 @@ def HomeView(page: ft.Page) -> ft.View:
                 color=COLOR_TEXT_MUTED,
             ),
             ft.Text(
-                "Sempre uma cor. Sempre um nome.",
+                i18n.t("home_footer"),
                 size=11.5,
                 color=COLOR_TEXT_MUTED,
                 weight=ft.FontWeight.W_400,
@@ -325,10 +336,10 @@ def HomeView(page: ft.Page) -> ft.View:
         ],
     )
 
-    # Corpo centralizado e com largura máxima para ficar elegante em mobile ou desktop
+    
     body_content = ft.Container(
-        width=400,
-        padding=ft.Padding.only(left=22, right=22, top=16, bottom=24),
+        width=min(420, getattr(page, "width", 400) or 400),
+        padding=ft.Padding.only(left=20, right=20, top=16, bottom=24),
         content=ft.Column(
             spacing=20,
             horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
